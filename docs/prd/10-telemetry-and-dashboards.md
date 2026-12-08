@@ -163,9 +163,9 @@ control that does nothing.
 | `usher.bootstrap.batch.duration` | histogram | dataset | ✅ M2 |
 | `usher.bootstrap.phase.duration` | histogram | dataset | ✅ M2 |
 | `usher.bootstrap.failures` | counter | dataset, kind | ✅ M2 |
-| `usher.scheduler.job.duration` | histogram | job | ✅ M10 |
-| `usher.scheduler.job.failures` | counter | job | ✅ M10 |
-| `usher.scheduler.job.due` | gauge | job | ✅ M10 |
+| `usher.scheduler.job.duration` | histogram | scheduled_job | ✅ M10 |
+| `usher.scheduler.job.failures` | counter | scheduled_job | ✅ M10 |
+| `usher.scheduler.job.due` | gauge | scheduled_job | ✅ M10 |
 
 **`usher.source.listing.concurrency` is written after every listing page**, by
 the adapter that sent it, so an adapter that never lists leaves no reading. A
@@ -207,8 +207,10 @@ pass or full walk**, or since the source was added when it has neither. It is
 computed when it is read, so it keeps rising if the scheduler's ticks stop.
 `kind` is `presence`.
 
-**The three scheduler rows.** `job` is the scheduled job's name, which is
-stable.
+**The three scheduler rows.** `scheduled_job` is the scheduled job's name,
+which is stable. It is not `job` because Prometheus overwrites a `job`
+attribute with the scrape target's own `job`, so two jobs could not be told
+apart.
 
 - `usher.scheduler.job.duration` is **seconds**, and records on a failed run
   too.
@@ -388,13 +390,15 @@ anything" · Emby request latency · TMDb requests/sec against the
 `USHER_TMDB_REQUESTS_PER_SECOND` ceiling, with 429 count · **whole-library
 walks: the listing limit and the mean unit duration, by stage** · **listing
 page size, by source** · **retraction checks, by path and outcome** · **version
-fallbacks**.
+fallbacks** · **sync age and repairs, by source and kind**.
 
-✅ **Every panel here is backed by real data as of M9, the whole-library walk
-panel as of the fast first sync's acceptance walk, the retraction-checks panel
-as of confirmed retraction's acceptance, the listing-page-size panel as of
-adaptive page size's acceptance walk, and the version-fallbacks panel as of
-every version playable's acceptance.**
+✅ **Every panel here but the two sync panels is backed by real data as of M9,
+the whole-library walk panel as of the fast first sync's acceptance walk, the
+retraction-checks panel as of confirmed retraction's acceptance, the
+listing-page-size panel as of adaptive page size's acceptance walk, and the
+version-fallbacks panel as of every version playable's acceptance.** ⏳ The
+sync-age and sync-repairs panels are unread until the presence pass's
+acceptance.
 ⚠️ A panel that drains the whole unmatched queue should page with the keyset
 cursor; the `OFFSET` form is quadratic in queue depth.
 
@@ -541,3 +545,4 @@ repository; the stack that renders them is infrastructure.
 | Provider degraded | TMDb 429 or 5xx rate above threshold |
 | Disk projection | Postgres or image cache on track to fill within 14 days |
 | Cost anomaly | Daily LLM spend > 3× trailing 7-day median |
+| Sync stale | `sync.age` above 18 h for 15 min |

@@ -374,7 +374,7 @@ def register_scheduler_gauges(read: SchedulerReader) -> None:
 
 def _observe_job_due(options: CallbackOptions) -> Iterable[Observation]:
     return _scheduler.observe(
-        lambda readings: [Observation(due, {"job": job}) for job, due in readings.items()]
+        lambda readings: [Observation(due, {"scheduled_job": job}) for job, due in readings.items()]
     )
 
 

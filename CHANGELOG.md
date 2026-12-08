@@ -17,9 +17,13 @@ Versioning is `0.x` while the wire contract may still move —
   `usher sync-status` now also lists the newest run of every kind.
 - **Presence passes run by themselves.** With `USHER_SCHEDULER_ENABLED=true`, or
   under `usher schedule`, the `sync.presence` job passes over each source every
-  `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off), and within an hour of
-  a push connection unless `USHER_PUSH_GAP_CLOSE=never`. Sync jobs run on a
+  `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off), and within an hour
+  of a push connection unless `USHER_PUSH_GAP_CLOSE=never`. Sync jobs run on a
   scheduler of their own, so a pass never waits behind the neighbour rebuild.
+- The gauge `usher.sync.age` and the counter `usher.sync.repairs` show how long
+  since each source's newest completed presence pass or full walk, and what the
+  passes repaired. Dashboard 3 draws both, and the alert `Sync stale` pages when
+  a source goes 18 hours without one.
 - A `seed_row` job builds one title's Because You Watched row. Reading the
   similar titles of an enriched title whose row is due queues it when
   `USHER_LLM_ENABLED=true`, and the title page waits for it for up to a minute.
@@ -96,6 +100,12 @@ Versioning is `0.x` while the wire contract may still move —
   an origin a browser would write differently is refused at startup.
 
 ### Changed
+
+- **The scheduler's metric attribute `job` is now `scheduled_job`**, on
+  `usher.scheduler.job.duration`, `.failures` and `.due`. Prometheus overwrote
+  `job` with the scrape target's own, so two scheduled jobs could not be told
+  apart. A query or alert reading `job` off those series must read
+  `scheduled_job`.
 
 - **`GET /titles/{id}/similar` answers `{cards, source, building}`**: home cards
   from the title's stored Because You Watched row, or else its neighbours.

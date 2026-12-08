@@ -819,12 +819,15 @@ def _sql(panel: dict[str, Any]) -> str:
     return "\n".join(_target_sql(target) for target in panel.get("targets") or [])
 
 
-def _assert_dashboard_3_has_fourteen_panels(panels: list[dict[str, Any]]) -> None:
-    """Dashboard 3's panel count: PRD 10's thirteen items, with queue depth drawn twice."""
+def _assert_dashboard_3_has_sixteen_panels(panels: list[dict[str, Any]]) -> None:
+    """Dashboard 3's panel count: PRD 10's fourteen items, two of them drawn twice.
+
+    Queue depth is two panels, and so are sync age and repairs.
+    """
     titles = [str(panel["title"]) for panel in panels]
-    assert len(panels) == 14, (
-        "dashboard 3 is fourteen panels -- PRD 10's thirteen items, with queue depth drawn "
-        f"twice -- not {len(panels)}: {titles}"
+    assert len(panels) == 16, (
+        "dashboard 3 is sixteen panels -- PRD 10's fourteen items, with queue depth and "
+        f"sync age and repairs each drawn twice -- not {len(panels)}: {titles}"
     )
 
 
@@ -849,7 +852,7 @@ def test_the_queue_depth_panels_are_two_panels_over_two_datasources() -> None:
     assert "Parked jobs by kind" in titles, (
         f"the known-title anchor is gone, so this scan is reading something else: {titles}"
     )
-    _assert_dashboard_3_has_fourteen_panels(panels)
+    _assert_dashboard_3_has_sixteen_panels(panels)
 
     depth = [panel for panel in panels if "queue depth" in str(panel["title"]).lower()]
     assert len(depth) == 2, (
@@ -1148,6 +1151,39 @@ def test_the_fallbacks_panel_sums_the_bare_counter_and_calls_an_empty_panel_heal
     )
 
 
+def test_the_sync_age_panel_draws_the_age_by_source_and_kind() -> None:
+    """One line per source and kind: a max by both, as panel 13 draws the page size."""
+    age = [
+        panel
+        for panel in _live_panels(_PIPELINE)
+        if str(panel["title"]) == "Sync age, by source and kind"
+    ]
+    assert len(age) == 1, f"dashboard 3 has {len(age)} sync-age panels, not one"
+    [expr] = _exprs(age[0])
+    assert _metric_tokens(expr) == {"usher_sync_age_seconds"}, (
+        "the sync-age panel does not name the gauge as Prometheus stores it, with the "
+        f"`_seconds` its unit puts in the name, so it draws nothing: {expr}"
+    )
+    assert _AGGREGATION.findall(expr) == ["max"], expr
+    assert [labels for labels, _operand in _aggregations(expr)] == [{"source", "kind"}], expr
+    assert re.findall(r"\b(by|without)\s*\(", expr) == ["by"], expr
+    assert age[0]["fieldConfig"]["defaults"]["unit"] == "s", age[0]["fieldConfig"]
+
+
+def test_the_sync_repairs_panel_draws_a_days_repairs_by_source_and_kind() -> None:
+    """What the presence passes repaired over the last day, one line per source and kind."""
+    repairs = [
+        panel
+        for panel in _live_panels(_PIPELINE)
+        if str(panel["title"]) == "Sync repairs, by source and kind"
+    ]
+    assert len(repairs) == 1, f"dashboard 3 has {len(repairs)} sync-repairs panels, not one"
+    [expr] = _exprs(repairs[0])
+    assert " ".join(expr.split()) == (
+        "sum by (source, kind) (increase(usher_sync_repairs_total[1d]))"
+    ), expr
+
+
 def test_the_dashboard_3_prose_claims_are_falsifiable() -> None:
     """Each of the four checks above, handed an input it has to refuse.
 
@@ -1168,8 +1204,8 @@ def test_the_dashboard_3_prose_claims_are_falsifiable() -> None:
         _assert_names_the_transport_failures(
             {"title": "TMDb requests", "description": "429s over the total"}
         )
-    with pytest.raises(AssertionError, match=r"fourteen panels .* not 13:"):
-        _assert_dashboard_3_has_fourteen_panels([{"title": f"panel {n}"} for n in range(13)])
+    with pytest.raises(AssertionError, match=r"sixteen panels .* not 15:"):
+        _assert_dashboard_3_has_sixteen_panels([{"title": f"panel {n}"} for n in range(15)])
 
 
 # --------------------------------------------------------------------------------

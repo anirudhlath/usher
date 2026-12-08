@@ -17,13 +17,13 @@
 # Neither is committed there today, which is why every firing recorded in
 # `../README.md` was produced by a throwaway Prometheus rather than by that one.
 #
-# ⚠️ **Seven rules here, and an eighth is one directory down.** PRD 10's
-# `## Alerts` table names seven alerts and `tests/unit/test_alerts.py` grades
-# both rule files against all seven in both directions. Nothing is owed any
+# ⚠️ **Eight rules here, and a ninth is one directory down.** PRD 10's
+# `## Alerts` table names eight alerts and `tests/unit/test_alerts.py` grades
+# both rule files against all eight in both directions. Nothing is owed any
 # more: D13 was the last, and the `xfail(strict=True)` that held the ledger is
 # gone with it.
 #
-# **Seven rules for six alerts here, because *Disk projection* is two** -- a
+# **Eight rules for seven alerts here, because *Disk projection* is two** -- a
 # projection and an `absent()` guard that fires when the series it projects is
 # not being produced at all. Same alert name on purpose: a rule PRD 10's table
 # does not name falsifies *"kept few, so they mean something"*, and the name
@@ -41,7 +41,7 @@
 # `test_the_postgres_rule_is_not_in_the_directory_prometheus_globs` is the
 # guard and `../README.md` carries the transcript.
 #
-# 🔴 **One of the seven names a series nothing on this host produces yet**, and
+# 🔴 **One of the eight names a series nothing on this host produces yet**, and
 # it needs a *third* stanza, in that project's
 # `otel-collector/config.yaml` -- a `hostmetrics` receiver, spelled out above
 # the rule that needs it. Without it the projection is loaded, green and blind,
@@ -237,9 +237,37 @@ groups:
             thing to page a human with and the wrong thing to join on
             identity. Panel: "Push connection uptime" on dashboard 3
             (Pipeline, uid usher-pipeline), which plots this series beside
-            usher_source_push_reconnects_total. The nightly reconciler covers
+            usher_source_push_reconnects_total. The presence pass covers
             the gap while this is firing (PRD 03), so the data is not lost --
             it is late.
+
+      - alert: Sync stale
+        # PRD 10: "`sync.age` above 18 h for 15 min."
+        #
+        # The gauge is computed when it is read, so it keeps rising when the
+        # scheduler's ticks stop, and a source that never completes a pass
+        # reaches the threshold 18 hours after it was added. 64800 is 18 h, three
+        # missed passes at the default `USHER_PRESENCE_PERIOD_HOURS` of 6. No
+        # series at all means no presence job is registered, which is a
+        # configuration state, as *Push down*'s absence is.
+        expr: usher_sync_age_seconds > 64800
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: '{{ $labels.source }} has gone 18 hours without a completed {{ $labels.kind }} pass'
+          description: >-
+            usher.sync.age, stored as usher_sync_age_seconds, has read above
+            64800 seconds (18 hours) for {{ $labels.source }} for fifteen
+            minutes. It is the seconds since the source's newest completed
+            presence pass or full walk, or since the source was added when it
+            has neither, and it rises while no pass completes. The labels are
+            source, kind, job and instance: source is the operator-typed source
+            name, and kind is presence. Read the source's runs with
+            usher sync-status. Panel: "Sync age, by source and kind" on
+            dashboard 3 (Pipeline, uid usher-pipeline), with
+            "Sync repairs, by source and kind" beside it for what the passes
+            repaired.
 
       - alert: Enrichment SLA missed
         # PRD 10: "Demand-triggered p99 > 5 s for 15 min."

@@ -928,6 +928,121 @@
           "instant": false
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Sync age, by source and kind",
+      "description": "usher.sync.age, as usher_sync_age_seconds, labelled source and kind: the seconds since that source's newest completed presence pass or full walk, or since the source was added when it has neither. kind is presence. It is computed when it is read, so it keeps rising while no pass completes, and a healthy line is a sawtooth that drops back after every pass, every USHER_PRESENCE_PERIOD_HOURS (6 by default). **Sync stale pages when a line stays above 18 hours for 15 minutes.**\n\n**There is no series without the sync.presence job**, which runs with USHER_SCHEDULER_ENABLED=true or under usher schedule, and which USHER_PRESENCE_PERIOD_HOURS=0 turns off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "usher-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "usher-prometheus"
+          },
+          "expr": "max by (source, kind) (usher_sync_age_seconds)",
+          "legendFormat": "{{source}} {{kind}}",
+          "range": true,
+          "instant": false
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Sync repairs, by source and kind",
+      "description": "usher.sync.repairs, as usher_sync_repairs_total, labelled source and kind: what presence passes repaired over the last day, the drift push and deltas missed. kind is retracted for a row the source confirmed gone and Usher marked unavailable, created for a row a read stored where Usher held none, and restored for one Usher held unavailable. Every pass that records a run adds all three kinds, zeros included, so a flat zero means the passes are running and finding nothing to repair. **A line that climbs after every pass means something keeps missing changes**: read the push lane on panels 8 and 9.\n\n**There is no series until a source's first pass.** A pass run with usher sync --kind presence counts in its own process, so its lines disappear about five minutes after it ends, as panel 12's sweep lines do.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "usher-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "usher-prometheus"
+          },
+          "expr": "sum by (source, kind) (increase(usher_sync_repairs_total[1d]))",
+          "legendFormat": "{{source}} \u00b7 {{kind}}",
+          "range": true,
+          "instant": false
+        }
+      ]
     }
   ]
 }

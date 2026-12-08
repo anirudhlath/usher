@@ -786,7 +786,7 @@ renderer.
 
 # Dashboard 3 — Pipeline
 
-Fourteen panels, and the mixed one: Prometheus for rates and depths, Postgres
+Sixteen panels, and the mixed one: Prometheus for rates and depths, Postgres
 for the queue's and the reconciler's own breakdowns. Dashboard 1's principle
 ("the catalog *is* the record") does not decide this dashboard on its own,
 because half of what a pipeline does leaves no row behind — a completed job is
@@ -1341,6 +1341,50 @@ across that window. That is the healthy reading, so the statement above that a
 walk's count disappears stays an inference from panel 12: no fallback has
 happened to test it.
 
+### 15 — Sync age, by source and kind
+
+`timeseries`, Prometheus, unit `s`, below panel 12.
+
+```
+max by (source, kind) (usher_sync_age_seconds)
+```
+
+`usher.sync.age`, labelled `source` and `kind`: the seconds since that source's
+newest completed presence pass or full walk, or since the source was added when
+it has neither. `kind` is `presence`. It is computed when it is read, so it
+keeps rising while no pass completes, and a healthy line is a sawtooth that
+drops back after every pass, every `USHER_PRESENCE_PERIOD_HOURS` (6 by
+default). **Sync stale pages when a line stays above 18 hours for 15
+minutes.** There is no series without the `sync.presence` job, which runs with
+`USHER_SCHEDULER_ENABLED=true` or under `usher schedule`, and which
+`USHER_PRESENCE_PERIOD_HOURS=0` turns off.
+
+**Not yet read against real data**: the panel waits on the presence pass's
+acceptance.
+
+### 16 — Sync repairs, by source and kind
+
+`timeseries`, Prometheus, beside panel 15.
+
+```
+sum by (source, kind) (increase(usher_sync_repairs_total[1d]))
+```
+
+`usher.sync.repairs`, labelled `source` and `kind`: what presence passes
+repaired over the last day, the drift push and deltas missed. `kind` is
+`retracted` for a row the source confirmed gone and Usher marked unavailable,
+`created` for a row a read stored where Usher held none, and `restored` for one
+Usher held unavailable. Every pass that records a run adds all three kinds,
+zeros included, so a flat zero means the passes are running and finding
+nothing to repair, and `increase()` reads a source's first repair. **A line
+that climbs after every pass means something keeps missing changes**: read the
+push lane on panels 8 and 9. A pass run with `usher sync --kind presence`
+counts in its own process, so its lines disappear about five minutes after it
+ends, as panel 12's sweep lines do (#104).
+
+**Not yet read against real data**: the panel waits on the presence pass's
+acceptance.
+
 ## ⚠️ Three Dashboard 3 panels plot a mean, not a quantile, and the reason is an instrument
 
 `Enrichment throughput and mean latency` and `Emby request mean latency by op`
@@ -1441,14 +1485,14 @@ becomes how every later panel escapes the check.
 
 # Alerts — `alerts/usher.yml` and `alerts/grafana/usher.yml`
 
-PRD 10's `## Alerts` table names seven rules. **All seven are here, in two files
-and two engines, as eight rules.** Six are Prometheus rules in
+PRD 10's `## Alerts` table names eight rules. **All eight are here, in two files
+and two engines, as ten rules.** Eight are Prometheus rules in
 `alerts/usher.yml` — **Ingest stalled**, **Jobs parking** and **Push down** from
-D11, **Enrichment SLA missed** and **Provider degraded** from D12, and **Disk
-projection**'s two halves from D13. Two are Grafana-managed Postgres rules in
-`alerts/grafana/usher.yml` — **Cost anomaly**, which has no series to name at
-all, and *Disk projection*'s **database-growth** half, which has an exact query
-and no metric. Nothing is owed any more; `tests/unit/test_alerts.py` held that
+D11, **Enrichment SLA missed** and **Provider degraded** from D12, **Disk
+projection**'s two halves from D13, and **Sync stale** from the presence pass.
+Two are Grafana-managed Postgres rules in `alerts/grafana/usher.yml` — **Cost
+anomaly**, which has no series to name at all, and *Disk projection*'s
+**database-growth** half, which has an exact query and no metric. Nothing is owed any more; `tests/unit/test_alerts.py` held that
 debt as an `xfail(strict=True)` naming which task owed which, and **D13 removed
 the marker** rather than leaving it to XPASS-strict — which is the failure a
 strict xfail is for, and the mechanism that made the last task come back and

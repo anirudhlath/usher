@@ -241,7 +241,7 @@ class Scheduler:
             # Not a run, so it is a failure of the job either way: a scheduler
             # that ran a multi-hour batch because a read did not answer is
             # worse than one that skipped a period.
-            _job_failures.add(1, {"job": job.name})
+            _job_failures.add(1, {"scheduled_job": job.name})
             logger.exception(
                 "the scheduled job {job} could not say when it was last done, so it was "
                 "not run this tick: {error}",
@@ -289,7 +289,7 @@ class Scheduler:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _job_failures.add(1, {"job": job.name})
+            _job_failures.add(1, {"scheduled_job": job.name})
             logger.exception(
                 "the scheduled job {job} failed; the scheduler carried on and will offer "
                 "it again next tick: {error}",
@@ -303,7 +303,7 @@ class Scheduler:
             # the duration of. A refusal is the one thing not timed at all --
             # see `JobOutcome`.
             if outcome is not JobOutcome.DECLINED:
-                _job_duration.record(time.perf_counter() - started, {"job": job.name})
+                _job_duration.record(time.perf_counter() - started, {"scheduled_job": job.name})
         if outcome is JobOutcome.DECLINED:
             logger.info(
                 "the scheduled job {job} declined to run, so it is spaced out rather than "

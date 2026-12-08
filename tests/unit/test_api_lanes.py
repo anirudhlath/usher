@@ -2983,7 +2983,7 @@ async def test_the_due_gauge_reads_both_schedulers(
         await _drain(
             lambda: (
                 {
-                    labels["job"]
+                    labels["scheduled_job"]
                     for _, labels in gauge_readings(meter_reader, "usher.scheduler.job.due")
                 }
                 == {general.name, PRESENCE_JOB_NAME}

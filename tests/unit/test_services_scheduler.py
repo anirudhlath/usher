@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.fakes.llm_client import FakeLLMClient
 from tests.fakes.search_query_repository import FakeSearchQueryRepository
+from usher import telemetry
 from usher.composition import build_scheduler
 from usher.config import Settings
 from usher.db.base import build_engine, build_session_factory
@@ -1195,6 +1196,57 @@ async def test_the_job_span_is_a_root_even_when_the_tick_runs_inside_a_span(
     run = finished["scheduler.linked"]
     assert run.parent is None, "the scheduled run is a child of whatever started the scheduler"
     assert [link.context.span_id for link in run.links] == [enclosing_context.span_id]
+
+
+def _attributes(reader: InMemoryMetricReader, name: str) -> list[dict[str, object]]:
+    """The attributes of every point one instrument holds, in a stable order."""
+    data = reader.get_metrics_data()
+    if data is None:
+        return []
+    found: list[dict[str, object]] = [
+        dict(point.attributes or {})
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == name
+        for point in metric.data.data_points
+    ]
+    return sorted(found, key=repr)
+
+
+async def test_the_three_scheduler_instruments_carry_scheduled_job_and_not_job(
+    meter_reader: InMemoryMetricReader,
+) -> None:
+    """Prometheus overwrites a `job` attribute with the scrape target's own `job`.
+
+    So every reading is labelled `scheduled_job`, and nothing else: a run, a
+    raising run, a `last_done()` that raises, and the due gauge.
+    """
+    clock = _Clock()
+    due = clock.now - timedelta(hours=2)
+    works = _Fake("works", period=_HOUR, last=due)
+    breaks = _Fake("breaks", period=_HOUR, last=due, fails=True)
+    unreadable = _Fake("unreadable", period=_HOUR, last_done_fails=True)
+    scheduler = _scheduler(works, breaks, unreadable, clock=clock)
+    telemetry.register_scheduler_gauges(scheduler.read)
+    try:
+        await _tick(scheduler)
+        assert (works.runs, breaks.runs, unreadable.runs) == (1, 1, 0), "the premise"
+
+        assert _attributes(meter_reader, "usher.scheduler.job.duration") == [
+            {"scheduled_job": "breaks"},
+            {"scheduled_job": "works"},
+        ]
+        assert _attributes(meter_reader, "usher.scheduler.job.failures") == [
+            {"scheduled_job": "breaks"},
+            {"scheduled_job": "unreadable"},
+        ]
+        assert _attributes(meter_reader, "usher.scheduler.job.due") == [
+            {"scheduled_job": "breaks"},
+            {"scheduled_job": "works"},
+        ]
+    finally:
+        telemetry._scheduler.clear()
 
 
 # -- the settings ----------------------------------------------------------

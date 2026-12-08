@@ -12,7 +12,7 @@ from usher import telemetry
 
 
 def _observations(callback_result: Iterable[Observation]) -> list[tuple[float, str]]:
-    return [(one.value, str((one.attributes or {})["job"])) for one in callback_result]
+    return [(one.value, str((one.attributes or {})["scheduled_job"])) for one in callback_result]
 
 
 @pytest.fixture(autouse=True)
