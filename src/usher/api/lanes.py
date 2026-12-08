@@ -25,6 +25,7 @@ from usher.composition import (
     build_worker,
     close_gap,
     open_adapter,
+    register_schedulers_gauges,
     selected_sources,
 )
 from usher.config import Settings
@@ -44,9 +45,7 @@ from usher.services.scheduler import Scheduler
 from usher.telemetry import (
     PushSnapshot,
     register_queue_gauges,
-    register_scheduler_gauges,
     register_search_gauges,
-    register_sync_age_gauges,
 )
 
 _tracer = trace.get_tracer("usher.rows")
@@ -184,9 +183,7 @@ class LaneSupervisor:
             # scheduler there is no snapshot to read, and "no reader, no observation"
             # keeps a scheduler-less process from publishing a series about jobs it
             # does not run.
-            register_scheduler_gauges(lambda: {**general.read(), **sync.read()})
-            if job is not None:
-                register_sync_age_gauges(job.ages)
+            register_schedulers_gauges(general, sync, job)
             await general.start()
             await sync.start()
 

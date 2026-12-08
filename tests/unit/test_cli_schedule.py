@@ -72,8 +72,7 @@ def test_one_tick_over_an_empty_registry_says_so_and_exits(
     registered"*, and `_schedule` builds an engine without opening a
     connection, so an unreachable database still reaches the line.
     """
-    monkeypatch.setenv("USHER_DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/usher")
-    monkeypatch.setenv("USHER_SECRET_KEY", "0" * 32)
+    _unreachable(monkeypatch)
 
     def _served(*_: object, **__: object) -> None:
         raise AssertionError("usher schedule --once started the HTTP server")
@@ -124,8 +123,7 @@ def test_one_tick_does_not_run_a_job_whose_period_has_not_elapsed(
     into *"start the rebuild now"*. The reported `0 of 1` is the control: one job
     registered, none run.
     """
-    monkeypatch.setenv("USHER_DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/usher")
-    monkeypatch.setenv("USHER_SECRET_KEY", "0" * 32)
+    _unreachable(monkeypatch)
     job = _Recent()
 
     def _build(
@@ -152,8 +150,7 @@ def test_schedule_hands_the_registry_its_own_client_and_closes_it(
     Both factories are substituted, so the case reads what reached the registry rather
     than what a default `Settings` happens to build.
     """
-    monkeypatch.setenv("USHER_DATABASE_URL", "postgresql+asyncpg://u:p@127.0.0.1:1/usher")
-    monkeypatch.setenv("USHER_SECRET_KEY", "0" * 32)
+    _unreachable(monkeypatch)
     client, provider = FakeLLMClient(), FakeMetadataProvider()
     closed: list[str] = []
     reported: list[bool] = []
@@ -285,15 +282,20 @@ def test_schedule_once_ticks_both_and_counts_both(
     assert isinstance(handed[0]["events"], NullEventPublisher)
 
 
+@pytest.mark.parametrize("raises_on", ["sync", "general"], ids=["sync-raises", "general-raises"])
 def test_a_job_raising_on_one_scheduler_does_not_stop_the_other(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raises_on: str
 ) -> None:
+    """Real schedulers ticked in turn: a job's failure is contained by its own scheduler's tick.
+
+    The other scheduler is still ticked, whichever of the two is ticked first.
+    """
     _unreachable(monkeypatch)
-    raising, passing = _Due("general.raising", fails=True), _Due(PRESENCE_JOB_NAME)
+    raising, passing = _Due("raising", fails=True), _Due("passing")
     general = Scheduler(tick_seconds=300.0)
-    general.register(raising)
     sync = Scheduler(tick_seconds=300.0, lane="scheduler.sync")
-    sync.register(passing)
+    (sync if raises_on == "sync" else general).register(raising)
+    (general if raises_on == "sync" else sync).register(passing)
     _stand_ins(monkeypatch, general, sync)
 
     main(["schedule", "--once"])
@@ -333,11 +335,35 @@ def test_schedule_registers_both_gauges(monkeypatch: pytest.MonkeyPatch) -> None
     _stand_ins(monkeypatch, general, sync, job=presence)
     due_readers: list[Callable[[], Mapping[str, float]]] = []
     age_readers: list[object] = []
-    monkeypatch.setattr("usher.cli.register_scheduler_gauges", due_readers.append)
-    monkeypatch.setattr("usher.cli.register_sync_age_gauges", age_readers.append)
+    monkeypatch.setattr("usher.composition.register_scheduler_gauges", due_readers.append)
+    monkeypatch.setattr("usher.composition.register_sync_age_gauges", age_readers.append)
 
     main(["schedule", "--once"])
 
     assert len(due_readers) == 1
     assert set(due_readers[0]()) == {general_job.name, PRESENCE_JOB_NAME}
     assert age_readers == [presence.ages]
+
+
+def test_schedule_once_ticks_the_sync_scheduler_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pass lasts minutes and the rebuild hours, so `--once` ticks the sync scheduler first."""
+    _unreachable(monkeypatch)
+    ticked: list[str] = []
+
+    class _Noting(_StandIn):
+        def __init__(self, label: str, **kwargs: str) -> None:
+            super().__init__(ran=0, **kwargs)
+            self.label = label
+
+        async def tick(self) -> int:
+            ticked.append(self.label)
+            return await super().tick()
+
+    general, sync = _Noting("general"), _Noting("sync", lane="scheduler.sync")
+    _stand_ins(monkeypatch, general, sync)
+
+    main(["schedule", "--once"])
+
+    assert ticked == ["sync", "general"]

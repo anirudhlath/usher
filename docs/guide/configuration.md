@@ -264,7 +264,7 @@ rewriting made retrieval worse on the one model it was measured against.
   one LLM call and one TMDb call per row it builds. A title page builds its own
   row without it; see [LLM-curated rows](#llm-curated-rows).
 - a presence pass over each source, every `USHER_PRESENCE_PERIOD_HOURS` (6), and
-  within an hour of a push connection. It retracts what the server confirms gone
+  within an hour of a push connection unless `USHER_PUSH_GAP_CLOSE=never`. It retracts what the server confirms gone
   and reads what Usher is missing. It runs on a scheduler of its own, so it never
   waits behind the rebuild. `0` turns it off.
 

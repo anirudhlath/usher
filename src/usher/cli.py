@@ -42,6 +42,7 @@ from usher.composition import (
     metadata_provider,
     nothing,
     open_adapter,
+    register_schedulers_gauges,
     run_bootstrap,
     seed_row_service,
     selected_sources,
@@ -101,9 +102,7 @@ from usher.services.watch_sync import WatchStateSyncService
 from usher.telemetry import (
     configure_telemetry,
     register_queue_gauges,
-    register_scheduler_gauges,
     register_search_gauges,
-    register_sync_age_gauges,
 )
 
 # `--phase all` runs `FULL_SEQUENCE` in order -- the six members of
@@ -730,18 +729,20 @@ async def _schedule(settings: Settings, *, once: bool) -> None:
             user_id=DefaultUserId(sessions),
         )
         # The sync jobs run on a scheduler of their own, as they do in the server.
+        events = NullEventPublisher()
         sync, job = build_sync_scheduler(
             settings,
-            work=unit_of_work(sessions, settings, events=NullEventPublisher()),
-            events=NullEventPublisher(),
+            work=unit_of_work(sessions, settings, events=events),
+            events=events,
             user_id=DefaultUserId(sessions),
         )
-        register_scheduler_gauges(lambda: {**general.read(), **sync.read()})
-        if job is not None:
-            register_sync_age_gauges(job.ages)
+        register_schedulers_gauges(general, sync, job)
         registered = len(general.jobs) + len(sync.jobs)
         if once:
-            ran = await general.tick() + await sync.tick()
+            # Each in turn, the sync one first: a pass lasts minutes and the rebuild
+            # hours, so a pass never waits behind the rebuild.
+            ran = await sync.tick()
+            ran += await general.tick()
             # Both numbers, because `ran` alone cannot distinguish "nothing
             # was due" from "nothing is registered", and the second reads as a
             # healthy night on a deployment whose scheduler can do nothing.

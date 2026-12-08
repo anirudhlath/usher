@@ -2813,13 +2813,19 @@ def _general_builder(job: ScheduledJob) -> Callable[..., Scheduler]:
     return build
 
 
-async def _delivers(fakes: _Fakes, name: str, external_id: str) -> None:
-    """Wait for `name`'s lane to connect, then push it one item and wait for it to be stored."""
+async def _delivers(fakes: _Fakes, supervisor: LaneSupervisor, name: str, external_id: str) -> None:
+    """Wait for `name`'s lane to connect, then push it one item and wait for it to be stored.
+
+    A lane that crashed instead says so in the deadline's message.
+    """
     await _drain(lambda: name in fakes.adapters.built)
     adapter = fakes.adapters.built[name]
     adapter.seed(_item(external_id), datetime.now(UTC))
     adapter.push(SourceEvent(kind=SourceEventKind.ITEM_UPDATED, external_ids=(external_id,)))
-    await _drain(lambda: external_id in _stored(fakes.media_items))
+    await _drain(
+        lambda: external_id in _stored(fakes.media_items),
+        note=lambda: f"crashed: {supervisor.crashed_sources()}",
+    )
 
 
 async def test_a_connection_asks_the_presence_job_for_a_pass(
@@ -2832,7 +2838,7 @@ async def test_a_connection_asks_the_presence_job_for_a_pass(
     supervisor = _supervisor(fakes, worker_enabled=False, scheduler_enabled=True)
     await supervisor.start()
     try:
-        await _delivers(fakes, "A", "a-1")
+        await _delivers(fakes, supervisor, "A", "a-1")
     finally:
         await supervisor.stop()
     assert job.asked == [source.id]
@@ -2849,7 +2855,7 @@ async def test_under_never_a_connection_asks_for_nothing(
     )
     await supervisor.start()
     try:
-        await _delivers(fakes, "A", "a-1")
+        await _delivers(fakes, supervisor, "A", "a-1")
     finally:
         await supervisor.stop()
     assert job.asked == []
@@ -2873,7 +2879,7 @@ async def test_with_no_presence_job_a_connection_asks_nothing_and_raises_nothing
     )
     await supervisor.start()
     try:
-        await _delivers(fakes, "A", "a-1")
+        await _delivers(fakes, supervisor, "A", "a-1")
         assert supervisor.crashed_sources() == []
         assert supervisor.running_sources() == ["A"]
     finally:

@@ -1397,6 +1397,26 @@ async def test_each_connection_asks_for_a_pass_and_a_deferral_does_not(lane: _La
     assert asked == [SUPERVISED_SOURCE, SUPERVISED_SOURCE]
 
 
+async def test_a_connection_that_fails_to_open_asks_for_nothing(lane: _Lane) -> None:
+    """Only a connection that opened asks: an attempt whose `events()` raises asks nothing."""
+    asked: list[Source] = []
+    adapter = _ScriptedAdapter(SUPERVISED_SOURCE, [PortUnavailable("down"), [_event("i1")]])
+    supervisor = _supervisor(lane, max_consecutive_failures=5, connected=asked.append)
+    await _run_until_spent(supervisor, adapter)
+    assert adapter.attempts == 3 and adapter.push_connections == 1, (
+        "the premise: one attempt failed, one opened, and the third is the script's end"
+    )
+    assert asked == [SUPERVISED_SOURCE]
+
+
+async def test_a_connection_asks_before_its_gap_is_closed(lane: _Lane) -> None:
+    supervisor = _supervisor(
+        lane, max_consecutive_failures=5, connected=lambda source: lane.order.append("ask")
+    )
+    await _run_until_spent(supervisor, _ScriptedAdapter(SUPERVISED_SOURCE, [[]]))
+    assert lane.order == ["ask", "gap"]
+
+
 async def test_gap_closing_is_rate_limited(lane: _Lane) -> None:
     """A flapping socket plus a delta per reconnect is a paged walk every few seconds.
 

@@ -135,8 +135,8 @@ when the walk stops:
   whose last item was created after the next chunk's first item, which on such a
   listing can leave the rest of the chunk unread; at a page size of 1 no page
   holds two items, so the WARNING never comes. An item whose creation time moves
-  behind the walk is read by the next full walk. A resumed unit of a
-  whole-library walk judges its first page the same way, against the creation
+  behind the walk is read by the next presence pass or full walk. A resumed unit
+  of a whole-library walk judges its first page the same way, against the creation
   time of the last item it committed, so items that left its library between
   attempts are not skipped either. One that stopped after a page of fewer than
   four items reads again from 100 items earlier, or from its start, and logs
@@ -224,7 +224,7 @@ Push is the fast path, never the only path.
 | **Push** | WebSocket event | Apply it inline when it is small; defer to a delta when it is large. A removal is always applied inline, asking the source a hundred items a request. A `WATCH_STATE_CHANGED` carrying its own payload merges with no request at all; one naming more than `push_max_items_per_event` items with no payload becomes a delta walk |
 | **Reconnect delta** | Socket re-established, or a push event deferred to a delta | Items changed since the last cursor. Bounded by `USHER_PUSH_GAP_MAX_ITEMS`, and **refused outright when there is no cursor** under `USHER_PUSH_GAP_CLOSE`'s `cursored` default |
 | **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; between walks the presence pass finds removals and new rows | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
-| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), and within an hour of a push connection, or `usher sync --kind presence` | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
+| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), and within an hour of a push connection, or `usher sync --kind presence`. Under `USHER_PUSH_GAP_CLOSE=never` a connection asks for nothing, so a pass runs by its period alone | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
 
 **A triggered sync is a queued job, never a walk run inside the request.** The
 route enqueues `JobKind.SYNC` — the item lane then the watch lane — and its 202
@@ -339,7 +339,9 @@ fails; the next full walk resumes it and only sweeps. For a sweep and a push
 removal alike, an Emby listing that names only items Usher did not ask about
 counts as no answer.
 
-An item that reappears in a walk is available again at that moment. An item
+An item that reappears in a walk is available again at that moment, and one a
+presence pass lists while Usher holds it unavailable is available again once the
+pass reads it. An item
 keeps the latest instant it was seen at — a walk's start, or the moment a push
 event read it — so a walk that began earlier and reads it again never exposes
 it to a later full walk's sweep. The sweep only ever sets `false`, and a row a
@@ -377,7 +379,7 @@ lost items since would skip some. **Until a source has completed one
 `watch_state` run, its watch lane has no cursor**, and a run with no cursor asks
 the source only for what the account has played or holds a resume position in —
 two filtered listings, a few requests on most libraries — and merges nothing
-else. Nothing schedules it.
+else. Nothing schedules it except the gap close each presence pass begins with.
 A watch run moves its heartbeat when it starts, with every batch it commits,
 and at least once a minute between commits, also while it waits on a page.
 Before it starts, a run closes its source's watch runs still `running` whose

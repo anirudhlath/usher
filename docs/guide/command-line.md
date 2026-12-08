@@ -194,8 +194,8 @@ splitting the lanes across containers.
 - **`usher work --once`** claims one batch and exits. It does not drain the
   queue.
 - **`usher schedule --once`** runs whatever scheduled jobs are due on both
-  schedulers, the general one and the sync one, for cron. Bare `usher schedule`
-  runs both loops. The alternative is `USHER_SCHEDULER_ENABLED` in exactly one
+  schedulers, for cron. It ticks each in turn, the sync one first and the general
+  one second. Bare `usher schedule` runs both loops. The alternative is `USHER_SCHEDULER_ENABLED` in exactly one
   process. See the
   [configuration guide](configuration.md#the-scheduler).
 
@@ -252,8 +252,7 @@ writes when given `--backfill` or `--rebuild`:
 
 The neighbour table goes stale whenever *other* titles gain embeddings, so
 `usher similar --rebuild` needs rerunning after a backfill. Either run it from
-cron or turn on the [scheduler](configuration.md#the-scheduler); `usher schedule`
-runs both schedulers, so it runs the presence pass too.
+cron or turn on the [scheduler](configuration.md#the-scheduler).
 
 `usher genres --backfill` changes the text that titles are embedded from, so it
 marks their embeddings stale. Follow it with `usher index --backfill`, and then

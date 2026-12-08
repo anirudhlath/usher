@@ -157,7 +157,12 @@ from usher.services.similar import (
 )
 from usher.services.taste import TasteService
 from usher.services.watch_sync import WatchStateSyncService
-from usher.telemetry import QueueSnapshot, SearchSnapshot
+from usher.telemetry import (
+    QueueSnapshot,
+    SearchSnapshot,
+    register_scheduler_gauges,
+    register_sync_age_gauges,
+)
 
 # What a caller is told when a source's credential row has gone missing.
 # One string rather than one per root: `usher sync` prints it, the lane
@@ -1039,6 +1044,15 @@ def build_sync_scheduler(
     )
     scheduler.register(job)
     return scheduler, job
+
+
+def register_schedulers_gauges(
+    general: Scheduler, sync: Scheduler, job: PresenceJob | None
+) -> None:
+    """The due gauge over both schedulers, and the age gauge when there is a presence job."""
+    register_scheduler_gauges(lambda: {**general.read(), **sync.read()})
+    if job is not None:
+        register_sync_age_gauges(job.ages)
 
 
 def _worker_handlers(
