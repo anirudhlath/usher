@@ -91,13 +91,16 @@ recovers them.
 
 ### Walking the library
 
+Beside `list_items`, `list_ids` lists the ids alone, over what a whole walk
+lists and on the walk's sort. Its pages have a size of their own, which starts
+at 10,000 and adapts up to 50,000 by the walk's rule below, never dropping below
+10,000; no setting changes either bound.
+
 `list_items` and `watch_state` page over the source's own listing, asking for
 the next page while the current one is written — one page read ahead, cancelled
-when the walk stops. Beside `list_items`, `list_ids` lists the ids alone, on the
-walk's sort, with a page size of its own that starts at 10,000 and climbs to
-50,000 the way the walk's size below climbs from `USHER_SOURCE_PAGE_SIZE`:
+when the walk stops:
 
-- **Pages start at `USHER_SOURCE_PAGE_SIZE` items and adapt up to
+- **A walk's pages start at `USHER_SOURCE_PAGE_SIZE` items and adapt up to
   `USHER_SOURCE_PAGE_SIZE_MAX`** (defaults **1,000** and **10,000**, both at
   most 50,000). The size doubles while a doubling hands the writer at least 10%
   more items a second per walker, and settles a step back after the first

@@ -1285,19 +1285,19 @@ max by (source, listing) (usher_source_listing_page_size_ratio)
 ```
 
 `usher.source.listing.page_size`, labelled `source` and `listing`: the items
-that source's adapter asks for in its next listing request. The `listing` label
-is `items` for the walks and `ids` for the presence pass's id listing, which
-climbs from 10,000 to 50,000 on its own. It starts at
-`USHER_SOURCE_PAGE_SIZE` and moves up to `USHER_SOURCE_PAGE_SIZE_MAX`, doubling
-while a doubling hands the writer at least 10% more items a second per walker,
-and settles a step back after the first doubling that does not. A listing page
-that fails as unreachable halves it, never below `USHER_SOURCE_PAGE_SIZE`, and
-settles it there, and a 429 leaves it alone. A size settled below
-`USHER_SOURCE_PAGE_SIZE_MAX` tries the next doubling again after 100 more
-pages. **A line pinned at `USHER_SOURCE_PAGE_SIZE_MAX` usually means fetching
-is still the bottleneck**, unless the two settings are equal, which turns
-adaptation off and holds the line flat. **The line ends shortly after listing
-stops**, because only a listing page writes the gauge and the SDK clears it
+that source's adapter asks for in its next request of that listing. `listing`
+is `items` for the walks and `ids` for the presence pass's id listing. A walk's
+size starts at `USHER_SOURCE_PAGE_SIZE` and moves up to
+`USHER_SOURCE_PAGE_SIZE_MAX`; the id listing's starts at 10,000 and moves up to
+50,000, which no setting changes. Either doubles while a doubling hands the
+writer at least 10% more items a second per walker, and settles a step back
+after the first doubling that does not. A listing page that fails as
+unreachable halves it, never below where it started, and settles it there, and
+a 429 leaves it alone. A size settled below its ceiling tries the next doubling
+again after 100 more pages. **An `items` line pinned at
+`USHER_SOURCE_PAGE_SIZE_MAX` usually means fetching is still the bottleneck**,
+unless the two settings are equal, which turns the walk's adaptation off and
+holds its line flat. **The line ends shortly after listing stops**, because only a listing page writes the gauge and the SDK clears it
 after each collection.
 
 **Returned** 1 frame over adaptive page size's acceptance walk, 2026-10-24

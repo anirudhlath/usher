@@ -2410,9 +2410,8 @@ async def test_list_ids_leaves_the_walks_page_size_alone() -> None:
             readings: list[tuple[float, dict[str, str]]] = []
             async for _ in listing:
                 readings.extend(page_sizes(reader))
-        ids = {value for value, labels in readings if labels.get("listing") == "ids"}
-        assert len(ids) >= 2, "the premise: the id listing's size moved"
-        assert [labels for _, labels in readings if labels.get("listing") == "items"] == []
+        assert len({value for value, _ in readings}) >= 2, "the premise: the size moved"
+        assert {labels.get("listing") for _, labels in readings} == {"ids"}
         before = len(_listings(seen))
         _ = [item async for item in adapter.list_items()]
     finally:
@@ -2436,7 +2435,10 @@ async def test_the_id_listing_defaults_are_ten_thousand_climbing_to_fifty_thousa
     assert captured[0].url.params["Limit"] == "10000"
 
 
-async def test_an_id_listing_entry_with_no_id_is_malformed() -> None:
+@pytest.mark.parametrize(
+    "rendered", [{}, {"Id": 123}, {"Id": ""}], ids=["missing", "not-a-str", "empty"]
+)
+async def test_an_id_listing_entry_with_no_id_is_malformed(rendered: dict[str, Any]) -> None:
     """An id listing that skipped it would read a served item as gone."""
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -2444,9 +2446,9 @@ async def test_an_id_listing_entry_with_no_id_is_malformed() -> None:
         if authenticated is not None:
             return authenticated
         entry = {"Type": "Movie", "Name": "Nameless", "DateCreated": "2026-07-20T12:00:00Z"}
-        return httpx.Response(200, json={"Items": [entry], "TotalRecordCount": 1})
+        return httpx.Response(200, json={"Items": [entry | rendered], "TotalRecordCount": 1})
 
-    with pytest.raises(PortDataMalformed):
+    with pytest.raises(PortDataMalformed, match="no Id"):
         await _listed_ids(_on(handler))
 
 

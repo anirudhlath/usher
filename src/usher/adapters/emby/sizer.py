@@ -49,6 +49,7 @@ class PageSizer:
         self._floor = floor
         self._ceiling = ceiling
         self._source = source
+        self._listing = listing
         self._labels = {"source": source, "listing": listing}
         self._size = floor
         self._climbing = True
@@ -111,9 +112,10 @@ class PageSizer:
         to = max(self._floor, self._size // 2)
         if to != self._size:
             logger.info(
-                "{source}'s listing pages drop from {size:,} to {to:,} items "
+                "{source}'s {listing} listing pages drop from {size:,} to {to:,} items "
                 "after a failed listing",
                 source=self._source,
+                listing=self._listing,
                 size=self._size,
                 to=to,
             )
@@ -133,9 +135,10 @@ class PageSizer:
             gained = rate >= GAIN * previous
             if not gained:
                 logger.info(
-                    "{source}'s listing pages settle at {to:,} items: "
+                    "{source}'s {listing} listing pages settle at {to:,} items: "
                     "{size:,} gave {rate:,.0f} items/s against {before:,.0f}",
                     source=self._source,
+                    listing=self._listing,
                     to=back,
                     size=self._size,
                     rate=rate,
@@ -153,18 +156,20 @@ class PageSizer:
         to = min(2 * self._size, self._ceiling)
         if self._before is None:
             logger.info(
-                "{source}'s listing pages grow from {size:,} to {to:,} items "
+                "{source}'s {listing} listing pages grow from {size:,} to {to:,} items "
                 "({rate:,.0f} items/s a walker)",
                 source=self._source,
+                listing=self._listing,
                 size=self._size,
                 to=to,
                 rate=rate,
             )
         else:
             logger.info(
-                "{source}'s listing pages grow from {size:,} to {to:,} items "
+                "{source}'s {listing} listing pages grow from {size:,} to {to:,} items "
                 "({before:,.0f} → {rate:,.0f} items/s a walker)",
                 source=self._source,
+                listing=self._listing,
                 size=self._size,
                 to=to,
                 before=self._before[1],
