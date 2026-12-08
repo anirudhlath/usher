@@ -53,7 +53,7 @@ class _ReadCeiling(Exception):
 
 
 class _Tally:
-    """One pass's run as last saved, and the counts its log line and counter report."""
+    """One pass's run as last saved, and the committed counts its log line and counter report."""
 
     __slots__ = ("asked", "created", "gone", "listed", "read", "restored", "retracted", "run")
 
@@ -81,6 +81,12 @@ class PresencePass:
         ids_per_read: int = IDS_PER_READ,
         now: Callable[[], AwareDatetime] = _now,
     ) -> None:
+        if rows_per_read < 1:
+            raise ValueError(
+                f"a presence pass reads at least one row at a time, not {rows_per_read}"
+            )
+        if ids_per_read < 1:
+            raise ValueError(f"a presence pass reads at least one id at a time, not {ids_per_read}")
         self._runs = runs
         self._media_items = media_items
         self._ingest = ingest
@@ -100,7 +106,8 @@ class PresencePass:
 
         `None`, having asked and written nothing, when no full walk of the source has
         completed. Otherwise the run is `COMPLETED`, or `FAILED` with the counts it
-        reached. Cancelled, it closes its run with `close_cancelled` and re-raises.
+        reached. Cancelled, it closes its run with `close_cancelled`, reports the repairs it
+        had committed, and re-raises.
 
         Never raises a `UsherPortError`.
         """
@@ -146,6 +153,7 @@ class PresencePass:
                 commit=self._commit,
                 source=source.name,
             )
+            self._report(source, tally)
             raise
         self._report(source, tally)
         return done
@@ -229,18 +237,18 @@ class PresencePass:
         observed_at = self._now()
         answer = await self._beating(tally, adapter.confirm_gone(chunk))
         result = await self._ingest.ingest_batch(source.id, answer.served, observed_at=observed_at)
-        tally.read += len(chunk)
-        for served in answer.served:
-            if served.external_id in retracted_listed:
-                tally.restored += 1
-            else:
-                tally.created += 1
+        # Told apart by what Usher held at the compare, so a row a push stores between
+        # the compare and this read still counts.
+        restored = sum(1 for one in answer.served if one.external_id in retracted_listed)
         tally.run = tally.run.evolve(
             items_matched=tally.run.items_matched + result.matched,
             items_unmatched=tally.run.items_unmatched + result.unmatched,
         )
         await self._runs.save(tally.run)
         await self._commit()
+        tally.read += len(chunk)
+        tally.restored += restored
+        tally.created += len(answer.served) - restored
         for outcome in result.outcomes:
             if outcome.title_id is not None:
                 await self._events.publish(

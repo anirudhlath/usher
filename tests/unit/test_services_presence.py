@@ -1,6 +1,7 @@
 """The presence pass, against port fakes and a `FakeSourceAdapter` that journals its reads."""
 
 import asyncio
+import contextlib
 import math
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterator
@@ -205,6 +206,9 @@ class _Fixture:
         self.closer = _Closer(self.runs, self.journal)
         #: The presence run's `heartbeat_at` at every commit.
         self.heartbeats: list[datetime | None] = []
+        #: The ids of the read whose next commit raises `CancelledError`, once.
+        self.cancel_commit_after: frozenset[str] | None = None
+        self.commit_cancelled = False
         self.ingest = IngestService(
             matcher=MatchService(titles=self.titles, matching=self.matching, queue=self.queue),
             matching=self.matching,
@@ -229,6 +233,14 @@ class _Fixture:
         )
 
     async def _commit(self) -> None:
+        last = next((entry for entry in reversed(self.journal) if entry[0] != "commit"), None)
+        if (
+            not self.commit_cancelled
+            and self.cancel_commit_after is not None
+            and last == ("confirm_gone", self.cancel_commit_after)
+        ):
+            self.commit_cancelled = True
+            raise asyncio.CancelledError
         self.journal.append(("commit", await self.media_items.held(self.source.id)))
         newest = await self.runs.latest_run(self.source.id, SyncRunKind.PRESENCE)
         if newest is not None:
@@ -309,6 +321,24 @@ def repairs(reader: InMemoryMetricReader) -> dict[tuple[str, str], float]:
     return found
 
 
+@contextlib.contextmanager
+def logged() -> Iterator[list[tuple[str, str]]]:
+    """Every line logged meanwhile, from `DEBUG` up, as `(level name, message)`."""
+    records: list[tuple[str, str]] = []
+    handler = logger.add(
+        lambda message: records.append((message.record["level"].name, message.record["message"])),
+        level="DEBUG",
+    )
+    try:
+        yield records
+    finally:
+        logger.remove(handler)
+
+
+def counts_lines(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(level, line) for level, line in records if "'s presence pass:" in line]
+
+
 # -- when a pass runs at all ----------------------------------------------------
 
 
@@ -316,7 +346,16 @@ async def test_a_source_with_no_completed_walk_gets_no_request_and_no_run(
     fixture: _Fixture,
 ) -> None:
     fixture.served("m1")
-    assert await fixture.presence.run(fixture.source, fixture.adapter) is None
+    with logged() as records:
+        assert await fixture.presence.run(fixture.source, fixture.adapter) is None
+    assert records == [
+        (
+            "INFO",
+            f"not passing over {SOURCE_NAME}: no full walk of it has completed; "
+            "run `usher sync` first",
+        )
+    ]
+    assert counts_lines(records) == []
     assert "list_ids" not in fixture.names()
     assert "close_gap" not in fixture.names()
     assert await fixture.runs.list_for_source(fixture.source.id) == []
@@ -380,9 +419,12 @@ async def test_over_the_ceiling_nothing_is_asked() -> None:
     fixture = _Fixture(max_retract_fraction=0.25)
     await fixture.walked()
     gone = await _eight_with_unlisted(fixture, 3)
-    done = await fixture.run()
+    with logged() as records:
+        done = await fixture.run()
     assert done.status is SyncRunStatus.FAILED
     assert done.error_code == "availability_ceiling"
+    failed = [(level, line) for level, line in records if "presence pass failed" in line]
+    assert failed == [("WARNING", f"{SOURCE_NAME}'s presence pass failed: {done.error}")]
     assert done.error == str(AvailabilitySweepRefused(would_retract=3, total=8, ceiling=0.25))
     assert fixture.adapter.confirm_calls == []
     for one in gone:
@@ -415,13 +457,23 @@ async def test_a_full_retraction_allowed_retracts_every_gone_row(fixture: _Fixtu
         assert stored is not None and not stored.available
 
 
-async def test_over_the_read_bound_nothing_is_read_and_removals_still_happen() -> None:
+async def test_over_the_read_bound_nothing_is_read_and_removals_still_happen(
+    meter_reader: InMemoryMetricReader,
+) -> None:
     fixture = _Fixture(max_items=3)
     await fixture.walked()
     await fixture.held("m1", "m9")
     pending = ["m2", "m3", "m4", "m5"]
     fixture.served("m1", *pending)
-    done = await fixture.run()
+    with logged() as records:
+        done = await fixture.run()
+    assert repairs(meter_reader) == {
+        (SOURCE_NAME, "retracted"): 1.0,
+        (SOURCE_NAME, "created"): 0.0,
+        (SOURCE_NAME, "restored"): 0.0,
+    }
+    reported = counts_lines(records)
+    assert len(reported) == 1 and reported[0][0] == "INFO", reported
     assert done.status is SyncRunStatus.FAILED
     assert done.error_code == "presence_read_ceiling"
     assert done.items_retracted == 1
@@ -520,16 +572,41 @@ async def test_cancelling_a_pass_closes_its_run_as_cancelled(fixture: _Fixture) 
     assert await fixture.rows("m1", "m2") == before
 
 
-async def test_cancelling_during_a_later_read_keeps_the_earlier_reads_rows() -> None:
+async def _committed_counts(fixture: _Fixture, listed: list[str]) -> str:
+    """The counts line a pass over `listed` ids with no row should give, from what is held."""
+    stored = await fixture.rows(*listed)
+    read = [one for one, row in stored.items() if row is not None]
+    return (
+        f"{SOURCE_NAME}'s presence pass: {len(listed)} listed, 0 asked, 0 gone, 0 served, "
+        f"{len(read)} read, {len(read)} created, 0 restored"
+    )
+
+
+async def test_cancelling_during_a_later_read_keeps_the_earlier_reads_rows(
+    meter_reader: InMemoryMetricReader,
+) -> None:
     fixture = _Fixture(ids_per_read=1)
     await fixture.walked()
     fixture.served("m1", "m2")
     fixture.adapter.hold_on = 2
-    task = asyncio.create_task(fixture.presence.run(fixture.source, fixture.adapter))
-    await asyncio.wait_for(fixture.adapter.entered.wait(), timeout=5)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    with logged() as records:
+        task = asyncio.create_task(fixture.presence.run(fixture.source, fixture.adapter))
+        await asyncio.wait_for(fixture.adapter.entered.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    listed = sorted({one for page in fixture.adapter.pages for one in page})
+    expected = await _committed_counts(fixture, listed)
+    assert counts_lines(records) == [("INFO", expected)]
+    assert expected == (
+        "Living Room Emby's presence pass: 2 listed, 0 asked, 0 gone, 0 served, 1 read, "
+        "1 created, 0 restored"
+    )
+    assert repairs(meter_reader) == {
+        (SOURCE_NAME, "retracted"): 0.0,
+        (SOURCE_NAME, "created"): 1.0,
+        (SOURCE_NAME, "restored"): 0.0,
+    }
     stored = await fixture.runs.latest_run(fixture.source.id, SyncRunKind.PRESENCE)
     assert stored is not None
     assert stored.status is SyncRunStatus.FAILED
@@ -541,6 +618,29 @@ async def test_cancelling_during_a_later_read_keeps_the_earlier_reads_rows() -> 
     second_read = fixture.journal.index(("confirm_gone", frozenset({"m2"})))
     between = fixture.journal[first_read + 1 : second_read]
     assert any(name == "commit" and "m1" in held for name, held in between), between
+
+
+async def test_a_read_cancelled_at_its_commit_is_not_counted(
+    meter_reader: InMemoryMetricReader,
+) -> None:
+    fixture = _Fixture(ids_per_read=1)
+    await fixture.walked()
+    fixture.served("m1", "m2")
+    fixture.cancel_commit_after = frozenset({"m2"})
+    with logged() as records, pytest.raises(asyncio.CancelledError):
+        await fixture.presence.run(fixture.source, fixture.adapter)
+    # The premise: both reads were asked, and the commit after the second raised.
+    assert ("confirm_gone", frozenset({"m1"})) in fixture.journal
+    assert ("confirm_gone", frozenset({"m2"})) in fixture.journal
+    assert fixture.commit_cancelled
+    stored = await fixture.runs.latest_run(fixture.source.id, SyncRunKind.PRESENCE)
+    assert stored is not None
+    assert stored.status is SyncRunStatus.FAILED
+    assert stored.error == CANCELLED_ERROR
+    assert repairs(meter_reader)[(SOURCE_NAME, "created")] == 1.0
+    reported = counts_lines(records)
+    assert len(reported) == 1 and reported[0][0] == "INFO", reported
+    assert "1 read, 1 created" in reported[0][1]
 
 
 # -- what a pass says -----------------------------------------------------------
@@ -598,12 +698,8 @@ async def test_one_info_line_gives_the_counts(fixture: _Fixture) -> None:
     fixture.adapter.unlist("m4")
     ids = ["m1", "m2", "m3", "m4", "m5", "m6"]
     known = {one for one, stored in (await fixture.rows(*ids)).items() if stored is not None}
-    lines: list[str] = []
-    handler = logger.add(lines.append, level="INFO", format="{message}")
-    try:
+    with logged() as records:
         done = await fixture.run()
-    finally:
-        logger.remove(handler)
     listed = {one for page in fixture.adapter.pages for one in page}
     candidates = fixture.adapter.asked[0]
     reads = [one for asked in fixture.adapter.asked[1:] for one in asked]
@@ -618,7 +714,7 @@ async def test_one_info_line_gives_the_counts(fixture: _Fixture) -> None:
         f"{len(gone)} gone, {len(candidates) - len(gone)} served, {len(reads)} read, "
         f"{len(created)} created, {len(reads) - len(created)} restored"
     )
-    assert [line.rstrip("\n") for line in lines if "presence pass" in line] == [expected]
+    assert counts_lines(records) == [("INFO", expected)]
     assert expected == (
         "Living Room Emby's presence pass: 4 listed, 2 asked, 1 gone, 1 served, 2 read, "
         "1 created, 1 restored"
@@ -655,3 +751,33 @@ async def test_an_abandoned_pass_is_closed_before_a_new_one_starts(fixture: _Fix
     assert closed.status is SyncRunStatus.FAILED
     assert closed.error == ABANDONED_ERROR
     assert done.id != abandoned.id and done.status is SyncRunStatus.COMPLETED
+
+
+# -- the read sizes -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sizes", "message"),
+    [
+        ({"rows_per_read": 0}, "a presence pass reads at least one row at a time, not 0"),
+        ({"ids_per_read": 0}, "a presence pass reads at least one id at a time, not 0"),
+    ],
+)
+def test_a_read_size_below_one_is_refused(sizes: dict[str, int], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _Fixture(**sizes)
+
+
+async def test_a_read_size_of_one_is_accepted() -> None:
+    fixture = _Fixture(rows_per_read=1, ids_per_read=1)
+    await fixture.walked()
+    await fixture.held("m1", "m2")
+    fixture.served("m1", "m2", "m3", "m4")
+    done = await fixture.run()
+    # The premise: more than one row and more than one pending id, each read alone.
+    assert fixture.media_items.page_reads == 3
+    assert fixture.adapter.asked == [["m3"], ["m4"]]
+    assert done.status is SyncRunStatus.COMPLETED
+    for one in ("m3", "m4"):
+        stored = await fixture.row(one)
+        assert stored is not None and stored.available

@@ -193,9 +193,13 @@ once for each unit that completes; a unit that fails records nothing. `stage` is
 `seed`, `titles` or `episodes`.
 
 **`usher.sync.repairs` counts what a presence pass repaired**: `kind` is
-`retracted`, `created` or `restored`, the drift push and deltas missed. Every
-pass that records a run adds all three kinds, zeros included, whether it
-completed or failed, so each series exists from a source's first pass.
+`retracted`, `created` or `restored`, the drift push and deltas missed. A row a
+read stores counts as `restored` when Usher held it unavailable at the pass's
+compare and as `created` when Usher held no row for it, so a row a push event
+stores between the compare and the read is still counted. Every pass that
+records a run adds all three kinds, zeros included, whether it completed or
+failed, so each series exists from a source's first pass. A cancelled pass adds
+the repairs it had committed.
 
 **The three scheduler rows.** `job` is the scheduled job's name, which is
 stable.
