@@ -17,6 +17,7 @@ def _unregistered() -> Iterator[None]:
     """A registration outlives the test that made it; the slot is module state."""
     yield
     telemetry._scheduler.clear()
+    telemetry._sync_age.clear()
 
 
 def test_an_unregistered_scheduler_reader_observes_nothing(
@@ -47,3 +48,23 @@ def test_a_second_registration_replaces_the_first_reader() -> None:
     observed = _observations(telemetry._observe_job_due(CallbackOptions()))
 
     assert observed == [(2.0, "second")]
+
+
+def test_the_sync_age_gauge_reports_each_source_and_kind() -> None:
+    telemetry.register_sync_age_gauges(
+        lambda: {("A", "presence"): 3_600.5, ("B", "presence"): 42.0}
+    )
+
+    observed = [
+        (one.value, dict(one.attributes or {}))
+        for one in telemetry._observe_sync_age(CallbackOptions())
+    ]
+
+    assert sorted(observed, key=lambda one: one[0]) == [
+        (42.0, {"source": "B", "kind": "presence"}),
+        (3_600.5, {"source": "A", "kind": "presence"}),
+    ]
+
+
+def test_an_unregistered_sync_age_reader_observes_nothing() -> None:
+    assert list(telemetry._observe_sync_age(CallbackOptions())) == []

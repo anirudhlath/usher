@@ -1037,6 +1037,22 @@ async def test_start_creates_the_task_and_awaits_nothing() -> None:
         await scheduler.stop()
 
 
+async def test_a_scheduler_names_its_task_after_its_lane() -> None:
+    """`lane` names the task, and without one the task keeps its old name."""
+    names = []
+    for scheduler in (
+        Scheduler(tick_seconds=60.0, now=_Clock().read, lane="scheduler.sync"),
+        Scheduler(tick_seconds=60.0, now=_Clock().read),
+    ):
+        await scheduler.start()
+        task = scheduler.task()
+        assert task is not None
+        names.append(task.get_name())
+        await scheduler.stop()
+
+    assert names == ["usher.lane.scheduler.sync", "usher.lane.scheduler"]
+
+
 async def test_the_first_last_done_happens_inside_the_loop_task() -> None:
     """The other half: `start()` asking nothing is only useful if the loop then asks.
 

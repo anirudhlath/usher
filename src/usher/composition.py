@@ -135,6 +135,7 @@ from usher.services.jobs import (
 )
 from usher.services.matching import MatchService
 from usher.services.presence import GapCloser, PresencePass
+from usher.services.presence_job import PresenceJob, PresenceScope, PresenceUnit
 from usher.services.push import PushApplyService
 from usher.services.query_expansion import QueryExpansionService
 from usher.services.reconcile import ReconcileService
@@ -985,6 +986,59 @@ def build_scheduler(
                 )
             )
     return scheduler
+
+
+def presence_scope(
+    work: UnitOfWork,
+    settings: Settings,
+    events: EventPublisher,
+    *,
+    user_id: Callable[[], Awaitable[uuid.UUID]],
+) -> PresenceScope:
+    """One unit of work per use, holding what one presence pass over a source needs.
+
+    The pass commits itself, so the scope commits nothing.
+    """
+
+    @asynccontextmanager
+    async def open() -> AsyncIterator[PresenceUnit]:
+        async with work() as pipeline:
+            yield PresenceUnit(
+                sources=pipeline.sources.list_all,
+                runs=pipeline.runs,
+                open_adapter=lambda source: open_adapter(pipeline, source),
+                pass_over=build_presence_pass(
+                    pipeline,
+                    settings,
+                    events,
+                    close_gap=lambda s, a: close_gap(work, settings, s, a, user_id=user_id),
+                ).run,
+            )
+
+    return open
+
+
+def build_sync_scheduler(
+    settings: Settings,
+    *,
+    work: UnitOfWork,
+    events: EventPublisher,
+    user_id: Callable[[], Awaitable[uuid.UUID]],
+) -> tuple[Scheduler, PresenceJob | None]:
+    """The sync lane's scheduler, and its presence job when `USHER_PRESENCE_PERIOD_HOURS` > 0.
+
+    Returned beside the scheduler so a connection can `ask` it and the age gauge can read it.
+    """
+    scheduler = Scheduler(tick_seconds=settings.scheduler_tick_seconds, lane="scheduler.sync")
+    if settings.presence_period_hours <= 0:
+        return scheduler, None
+    job = PresenceJob(
+        presence_scope(work, settings, events, user_id=user_id),
+        period=timedelta(hours=settings.presence_period_hours),
+        now=lambda: datetime.now(UTC),
+    )
+    scheduler.register(job)
+    return scheduler, job
 
 
 def _worker_handlers(

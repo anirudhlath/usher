@@ -65,8 +65,12 @@ class Scheduler:
         *,
         tick_seconds: float,
         now: Callable[[], datetime] = _utc_now,
+        lane: str = "scheduler",
     ) -> None:
         self._tick_seconds = tick_seconds
+        # The task's name is `usher.lane.<lane>`, so two schedulers in one process
+        # are told apart in a task dump.
+        self._lane = lane
         # Injected only so a case can decide what "now" is without waiting for
         # it. Nothing in `src/` passes this -- and without it, "a job whose
         # period has not elapsed is not run" is a property no case could
@@ -148,7 +152,7 @@ class Scheduler:
         reads as a mistake -- `LaneSupervisor.start`'s own reasoning.
         """
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.run(), name="usher.lane.scheduler")
+            self._task = asyncio.create_task(self.run(), name=f"usher.lane.{self._lane}")
 
     async def stop(self) -> None:
         """Cancel the loop and await it.

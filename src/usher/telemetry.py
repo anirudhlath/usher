@@ -378,6 +378,35 @@ def _observe_job_due(options: CallbackOptions) -> Iterable[Observation]:
     )
 
 
+SyncAgeReader = Callable[[], Mapping[tuple[str, str], float]]
+
+_sync_age: _ReaderSlot[Mapping[tuple[str, str], float]] = _ReaderSlot()
+
+
+def register_sync_age_gauges(read: SyncAgeReader) -> None:
+    """PRD 10's `usher.sync.age`, per source and kind.
+
+    `read` answers `{(source, kind): seconds}` from a snapshot, computed when it is
+    read, so the age keeps rising when nothing refreshes it.
+    """
+    _sync_age.set(read)
+    metrics.get_meter("usher.sync").create_observable_gauge(
+        "usher.sync.age",
+        callbacks=[_observe_sync_age],
+        unit="s",
+        description="Seconds since a source's newest completed pass or full walk, by kind",
+    )
+
+
+def _observe_sync_age(options: CallbackOptions) -> Iterable[Observation]:
+    return _sync_age.observe(
+        lambda readings: [
+            Observation(age, {"source": source, "kind": kind})
+            for (source, kind), age in readings.items()
+        ]
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class SearchSnapshot:
     """One reading of the embedding backlog."""

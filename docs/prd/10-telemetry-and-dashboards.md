@@ -111,7 +111,7 @@ control that does nothing.
 
 ### Metrics — OpenTelemetry → Prometheus
 
-**Every row is emitted today. 49 rows: 48 instruments Usher declares, plus one
+**Every row is emitted today. 50 rows: 49 instruments Usher declares, plus one
 `FastAPIInstrumentor` supplies.**
 
 | Metric | Type | Labels | Emitted |
@@ -137,6 +137,7 @@ control that does nothing.
 | `usher.sync.retraction.checks` | counter | source, path, outcome | ✅ confirmed retraction |
 | `usher.sync.unit.duration` | histogram | source, stage | ✅ fast first sync |
 | `usher.sync.repairs` | counter | source, kind | ✅ presence pass |
+| `usher.sync.age` | gauge | source, kind | ✅ presence pass |
 | `usher.watch_state.run.duration` | histogram | source, status | ✅ M4 |
 | `usher.watch_state.backfilled` | counter | source | ✅ M4 |
 | `usher.source.request.duration` | histogram | source, op | ✅ M3 |
@@ -200,6 +201,11 @@ stores between the compare and the read is still counted. Every pass that
 records a run adds all three kinds, zeros included, whether it completed or
 failed, so each series exists from a source's first pass. A cancelled pass adds
 the repairs it had committed.
+
+**`usher.sync.age` is the seconds since a source's newest completed presence
+pass or full walk**, or since the source was added when it has neither. It is
+computed when it is read, so it keeps rising if the scheduler's ticks stop.
+`kind` is `presence`.
 
 **The three scheduler rows.** `job` is the scheduled job's name, which is
 stable.
