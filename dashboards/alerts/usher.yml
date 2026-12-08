@@ -17,11 +17,11 @@
 # Neither is committed there today, which is why every firing recorded in
 # `../README.md` was produced by a throwaway Prometheus rather than by that one.
 #
-# ⚠️ **Eight rules here, and a ninth is one directory down.** PRD 10's
-# `## Alerts` table names eight alerts and `tests/unit/test_alerts.py` grades
-# both rule files against all eight in both directions. Nothing is owed any
-# more: D13 was the last, and the `xfail(strict=True)` that held the ledger is
-# gone with it.
+# ⚠️ **Ten rules for eight alerts: eight rules here, and two more one
+# directory down.** PRD 10's `## Alerts` table names eight alerts and
+# `tests/unit/test_alerts.py` grades both rule files against all eight in both
+# directions. Nothing is owed any more: D13 was the last, and the
+# `xfail(strict=True)` that held the ledger is gone with it.
 #
 # **Eight rules for seven alerts here, because *Disk projection* is two** -- a
 # projection and an `absent()` guard that fires when the series it projects is
@@ -41,8 +41,8 @@
 # `test_the_postgres_rule_is_not_in_the_directory_prometheus_globs` is the
 # guard and `../README.md` carries the transcript.
 #
-# 🔴 **One of the eight names a series nothing on this host produces yet**, and
-# it needs a *third* stanza, in that project's
+# 🔴 **One of the seven alerts here names a series nothing on this host
+# produces yet**, and it needs a *third* stanza, in that project's
 # `otel-collector/config.yaml` -- a `hostmetrics` receiver, spelled out above
 # the rule that needs it. Without it the projection is loaded, green and blind,
 # which is why it ships with a companion that says so.
@@ -245,11 +245,13 @@ groups:
         # PRD 10: "`sync.age` above 18 h for 15 min."
         #
         # The gauge is computed when it is read, so it keeps rising when the
-        # scheduler's ticks stop, and a source that never completes a pass
-        # reaches the threshold 18 hours after it was added. 64800 is 18 h, three
-        # missed passes at the default `USHER_PRESENCE_PERIOD_HOURS` of 6. No
-        # series at all means no presence job is registered, which is a
-        # configuration state, as *Push down*'s absence is.
+        # scheduler's ticks stop. It is measured from the newer of the source's
+        # last completed presence pass and its last completed full walk, or from
+        # when the source was added when it has neither, so a source whose
+        # passes all fail pages 18 hours after that pass or walk. 64800 is
+        # 18 h, three missed passes at the default `USHER_PRESENCE_PERIOD_HOURS`
+        # of 6. No series at all means no presence job is registered, which is
+        # a configuration state, as *Push down*'s absence is.
         expr: usher_sync_age_seconds > 64800
         for: 15m
         labels:

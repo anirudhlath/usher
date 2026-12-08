@@ -1182,6 +1182,9 @@ def test_the_sync_stale_rule_fires_above_eighteen_hours_for_fifteen_minutes() ->
     assert rule["expr"] == "usher_sync_age_seconds > 64800", rule["expr"]
     assert rule["for"] == "15m", f"PRD 10's window is 15 min; this rule waits {rule['for']!r}"
     assert rule["labels"]["severity"] == "page", rule["labels"]
+    assert rule["annotations"]["summary"] == (
+        "{{ $labels.source }} has gone 18 hours without a completed {{ $labels.kind }} pass"
+    ), rule["annotations"]["summary"]
 
 
 def test_every_rule_carries_a_window_a_severity_and_a_description_naming_its_series_and_panel() -> (

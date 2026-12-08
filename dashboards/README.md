@@ -1492,11 +1492,12 @@ D11, **Enrichment SLA missed** and **Provider degraded** from D12, **Disk
 projection**'s two halves from D13, and **Sync stale** from the presence pass.
 Two are Grafana-managed Postgres rules in `alerts/grafana/usher.yml` — **Cost
 anomaly**, which has no series to name at all, and *Disk projection*'s
-**database-growth** half, which has an exact query and no metric. Nothing is owed any more; `tests/unit/test_alerts.py` held that
-debt as an `xfail(strict=True)` naming which task owed which, and **D13 removed
-the marker** rather than leaving it to XPASS-strict — which is the failure a
-strict xfail is for, and the mechanism that made the last task come back and
-close the ledger.
+**database-growth** half, which has an exact query and no metric. Nothing is
+owed any more; `tests/unit/test_alerts.py` held that debt as an
+`xfail(strict=True)` naming which task owed which, and **D13 removed the
+marker** rather than leaving it to XPASS-strict — which is the failure a strict
+xfail is for, and the mechanism that made the last task come back and close the
+ledger.
 
 ⚠️ **D14 was told to be that day and was not.** Its acceptance reads *"D11's
 bidirectional name check is now green, seven rules against PRD 10's seven

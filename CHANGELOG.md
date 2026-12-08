@@ -20,10 +20,11 @@ Versioning is `0.x` while the wire contract may still move —
   `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off), and within an hour
   of a push connection unless `USHER_PUSH_GAP_CLOSE=never`. Sync jobs run on a
   scheduler of their own, so a pass never waits behind the neighbour rebuild.
-- The gauge `usher.sync.age` and the counter `usher.sync.repairs` show how long
-  since each source's newest completed presence pass or full walk, and what the
-  passes repaired. Dashboard 3 draws both, and the alert `Sync stale` pages when
-  a source goes 18 hours without one.
+- The gauge `usher.sync.age` shows how long since each source's newest
+  completed presence pass or full walk, or since the source was added when it
+  has neither, and the counter `usher.sync.repairs` what the passes repaired.
+  Dashboard 3 draws both, and the alert `Sync stale` pages when that age stays
+  above 18 hours for 15 minutes.
 - A `seed_row` job builds one title's Because You Watched row. Reading the
   similar titles of an enriched title whose row is due queues it when
   `USHER_LLM_ENABLED=true`, and the title page waits for it for up to a minute.

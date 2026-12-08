@@ -1038,7 +1038,7 @@
             "uid": "usher-prometheus"
           },
           "expr": "sum by (source, kind) (increase(usher_sync_repairs_total[1d]))",
-          "legendFormat": "{{source}} \u00b7 {{kind}}",
+          "legendFormat": "{{source}} {{kind}}",
           "range": true,
           "instant": false
         }
