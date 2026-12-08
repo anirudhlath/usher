@@ -244,8 +244,8 @@ groups:
             USHER_PUSH_GAP_CLOSE=never: under never a pass covers additions
             and removals, not edits or watch state. If the source rejected
             the login, a pass is refused as well, and once one has been,
-            passes are held for a day; the hold does not begin with the
-            lane's rejection.
+            passes are held for up to a day, or until a run on that source
+            completes; the hold does not begin with the lane's rejection.
 
       - alert: Sync stale
         # PRD 10: "`sync.age` above 18 h for 15 min."
