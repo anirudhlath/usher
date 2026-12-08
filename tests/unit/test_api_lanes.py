@@ -541,6 +541,7 @@ def _pipeline(
         pool=CandidatePoolService(titles=titles, embeddings=embeddings, taste=taste, size=8),
         events=fakes.events,
         commit=commit,
+        rollback=rollback,
     )
 
 

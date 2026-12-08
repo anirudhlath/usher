@@ -35,6 +35,7 @@ from usher.ports.events import ClientEvent, ClientEventKind, EventPublisher
 from usher.ports.ingest import AvailabilitySweepRefused
 from usher.ports.repository import MediaItemRepository, SyncRunRepository
 from usher.ports.source import SourceAdapter, SourceItem, UnitPage
+from usher.services.heartbeat import beating
 from usher.services.ingest import IngestService
 from usher.services.retraction import confirmed_gone
 from usher.services.run_closing import close_cancelled
@@ -760,20 +761,9 @@ class ReconcileService:
     async def _beating[T](self, progress: _Progress, work: Coroutine[Any, Any, T]) -> T:
         """Await `work`, moving the run's heartbeat every `heartbeat_seconds` meanwhile.
 
-        `work` must not touch the session, because a beat commits beside it. However the
-        wait ends -- `work` raising, or a beat -- `work` is not left running.
+        `work` must not touch the session, because a beat commits beside it.
         """
-        task = asyncio.create_task(work)
-        try:
-            pending: set[asyncio.Task[T]] = {task}
-            while pending:
-                _, pending = await asyncio.wait(pending, timeout=self._heartbeat_seconds)
-                if pending:
-                    await self._beat(progress)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        return task.result()
+        return await beating(work, lambda: self._beat(progress), every=self._heartbeat_seconds)
 
     async def _flush(
         self,

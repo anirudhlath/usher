@@ -66,6 +66,15 @@ class SyncRunRepositoryContract:
         assert stored.cursor_at == EARLIER
         assert stored.started_at == EARLIER
 
+    async def test_a_presence_run_is_stored_and_read_back(
+        self, repository: SyncRunRepository, source_id: uuid.UUID
+    ) -> None:
+        one = run(source_id, kind=SyncRunKind.PRESENCE)
+        await repository.add(one)
+        stored = await repository.get(one.id)
+        assert stored is not None
+        assert stored.kind is SyncRunKind.PRESENCE
+
     async def test_get_returns_none_for_an_unknown_id(self, repository: SyncRunRepository) -> None:
         assert await repository.get(uuid.uuid4()) is None
 

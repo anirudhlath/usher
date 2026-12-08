@@ -55,8 +55,13 @@ def test_a_naive_cursor_is_rejected() -> None:
         )
 
 
-def test_the_three_kinds_a_run_can_have() -> None:
-    assert set(SyncRunKind) == {SyncRunKind.FULL, SyncRunKind.DELTA, SyncRunKind.WATCH_STATE}
+def test_the_four_kinds_a_run_can_have() -> None:
+    assert set(SyncRunKind) == {
+        SyncRunKind.FULL,
+        SyncRunKind.DELTA,
+        SyncRunKind.WATCH_STATE,
+        SyncRunKind.PRESENCE,
+    }
 
 
 def test_the_three_outcomes_a_run_can_have() -> None:

@@ -203,9 +203,9 @@ class Pipeline:
     port does not have. (`usher.cli._Pipeline` claimed exactly this in its
     docstring and annotated the concrete classes; the claim is true here.)
 
-    `commit` is the session's own, carried alongside the repositories
-    because every service that writes takes one and a caller that had to
-    keep the session to hand would be holding two halves of one thing.
+    `commit` and `rollback` are the session's own, carried alongside the
+    repositories because every service that writes takes one and a caller that
+    had to keep the session to hand would be holding two halves of one thing.
     """
 
     sources: SourceRepository
@@ -272,6 +272,7 @@ class Pipeline:
     row_provider_settings: RowProviderSettingsRepository
     events: EventPublisher
     commit: Callable[[], Awaitable[None]]
+    rollback: Callable[[], Awaitable[None]]
 
 
 def source_gates(settings: Settings) -> SourceGateRegistry:
@@ -474,6 +475,7 @@ def build_pipeline(
         ),
         events=publisher,
         commit=session.commit,
+        rollback=session.rollback,
     )
 
 

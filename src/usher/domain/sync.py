@@ -14,16 +14,19 @@ from usher.domain.ids import new_id
 class SyncRunKind(StrEnum):
     """Which of PRD 03's reconciliation lanes this run is.
 
-    `FULL` is the nightly walk with no `since`; `DELTA` is a walk from a stored
-    cursor; `WATCH_STATE` walks `watch_state(since=…)` rather than `list_items`,
-    because the two use different upstream filters (`MinDateLastSaved` vs
-    `MinDateLastSavedForUser`) and return genuinely different item sets, so a
-    single run kind could not record both cursors.
+    `FULL` is a walk with no `since`; `DELTA` is a walk from a stored cursor;
+    `WATCH_STATE` walks `watch_state(since=…)` rather than `list_items`, because the
+    two use different upstream filters (`MinDateLastSaved` vs
+    `MinDateLastSavedForUser`) and return genuinely different item sets, so a single
+    run kind could not record both cursors. `PRESENCE` lists every id the source
+    serves and repairs what differs from Usher's rows; it is never a delta's cursor
+    and is never resumed.
     """
 
     FULL = "full"
     DELTA = "delta"
     WATCH_STATE = "watch_state"
+    PRESENCE = "presence"
 
 
 class SyncRunStatus(StrEnum):

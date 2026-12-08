@@ -48,6 +48,7 @@ from usher.ports.source import (
 from usher.services.ingest import IngestService
 from usher.services.matching import MatchService
 from usher.services.push import PushApplyService, PushOutcome, PushSupervisor
+from usher.services.retraction import retract_confirmed
 from usher.services.rows.cache import RowCache
 from usher.services.watch_sync import WatchStateSyncService
 
@@ -527,6 +528,68 @@ async def test_a_removal_publishes_in_sorted_order_whatever_order_its_targets_it
         "the premise: the targets iterate out of sorted order"
     )
     assert [event.title_id for event in fixture.events.published] == [first, second, third]
+
+
+async def test_retract_confirmed_retracts_commits_once_and_publishes_each_target_in_order(
+    fixture: _Fixture,
+) -> None:
+    """The commit comes before any client hears; an unmatched row is counted, unnamed."""
+    t1, t2 = new_id(), new_id()
+    assert str(t1) < str(t2), "the premise: t1 sorts first"
+    # Stored and named with t2 first, so neither order can stand in for the sort.
+    await fixture.given_row("gone-2", title_id=t2)
+    await fixture.given_row("gone-1", title_id=t1)
+    await fixture.given_row("unmatched", title_id=None)
+    journal: list[str] = []
+
+    async def _commit() -> None:
+        journal.append("commit")
+
+    publish = fixture.events.publish
+
+    async def _publish(event: ClientEvent) -> None:
+        journal.append("publish")
+        await publish(event)
+
+    fixture.events.publish = _publish  # type: ignore[method-assign]
+    retracted = await retract_confirmed(
+        fixture.media_items,
+        fixture.events,
+        _commit,
+        fixture.source.id,
+        ["gone-2", "unmatched", "gone-1"],
+        unseen_since=T0 + timedelta(hours=1),
+    )
+    assert retracted == 3
+    assert journal == ["commit", "publish", "publish"]
+    published = fixture.events.published
+    assert [event.title_id for event in published] == [t1, t2]
+    assert [event.kind for event in published] == [ClientEventKind.TITLE_UPDATED] * 2
+    assert [event.data for event in published] == [{"fields": ["availability"]}] * 2
+
+
+async def test_retract_confirmed_writes_and_commits_nothing_when_the_guard_spares_every_row(
+    fixture: _Fixture,
+) -> None:
+    await fixture.given_matched("read-since")
+    commits: list[None] = []
+
+    async def _commit() -> None:
+        commits.append(None)
+
+    retracted = await retract_confirmed(
+        fixture.media_items,
+        fixture.events,
+        _commit,
+        fixture.source.id,
+        ["read-since"],
+        unseen_since=T0 - timedelta(hours=1),
+    )
+    assert retracted == 0
+    assert commits == []
+    assert fixture.events.published == []
+    stored = await fixture.media_items.get_by_external_id(fixture.source.id, "read-since")
+    assert stored is not None and stored.available is True
 
 
 async def test_a_removal_the_source_still_serves_changes_nothing(fixture: _Fixture) -> None:

@@ -291,6 +291,56 @@ class MediaItemRepositoryContract:
         await repository.upsert_many([item(source_id, "held")])
         assert await repository.available_among(source_id, []) == frozenset()
 
+    async def test_availability_page_reads_every_row_once_in_order(
+        self, repository: MediaItemRepository, source_id: uuid.UUID
+    ) -> None:
+        """Each page starts after the last id of the one before, and a short page is the end."""
+        names = [f"id-{index}" for index in range(1, 6)]
+        retracted = ["id-2", "id-4"]
+        # Stored out of order, so insertion order cannot pass for the keyset's order.
+        await repository.upsert_many(
+            [
+                item(source_id, name, last_seen_at=EARLIER if name in retracted else RUN_AT)
+                for name in ("id-3", "id-5", "id-1", "id-4", "id-2")
+            ]
+        )
+        premise = await repository.retract(source_id, retracted, unseen_since=RUN_AT)
+        assert premise.retracted == len(retracted)
+        stored = {
+            name: row.available
+            for name in names
+            if (row := await repository.get_by_external_id(source_id, name)) is not None
+        }
+        assert set(stored.values()) == {True, False}, "both values are stored"
+
+        pages: list[list[tuple[str, bool]]] = []
+        after: str | None = None
+        for _ in range(4):
+            page = await repository.availability_page(source_id, after=after, limit=2)
+            pages.append(page)
+            if page:
+                after = page[-1][0]
+
+        assert [len(page) for page in pages] == [2, 2, 1, 0]
+        assert [pair for page in pages for pair in page] == [(name, stored[name]) for name in names]
+
+    async def test_availability_page_reads_only_its_source(
+        self, repository: MediaItemRepository, source_id: uuid.UUID, other_source_id: uuid.UUID
+    ) -> None:
+        await repository.upsert_many(
+            [
+                item(other_source_id, "id-1"),
+                item(source_id, "id-2"),
+                item(other_source_id, "id-3"),
+                item(source_id, "id-4"),
+                item(other_source_id, "id-5"),
+            ]
+        )
+        first = await repository.availability_page(source_id, after=None, limit=1)
+        assert first == [("id-2", True)]
+        rest = await repository.availability_page(source_id, after="id-2", limit=10)
+        assert rest == [("id-4", True)]
+
     async def test_available_episodes_of_names_a_series_available_episodes_on_this_source(
         self,
         repository: MediaItemRepository,

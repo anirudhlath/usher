@@ -1,10 +1,14 @@
-"""Asking a source which ids it no longer serves, counted for both retraction paths."""
+"""Asking a source which ids it no longer serves, counted by path, and retracting them."""
 
-from collections.abc import Collection
+import uuid
+from collections.abc import Awaitable, Callable, Collection
 from typing import Literal
 
 from opentelemetry import metrics
+from pydantic import AwareDatetime
 
+from usher.ports.events import ClientEvent, ClientEventKind, EventPublisher
+from usher.ports.repository import MediaItemRepository
 from usher.ports.source import Confirmation, SourceAdapter
 
 _meter = metrics.get_meter("usher.retraction")
@@ -20,7 +24,7 @@ async def confirmed_gone(
     external_ids: Collection[str],
     *,
     source: str,
-    path: Literal["sweep", "push"],
+    path: Literal["sweep", "push", "presence"],
 ) -> Confirmation:
     """The source's answer about `external_ids`, kept to those ids, each counted by outcome.
 
@@ -40,3 +44,38 @@ async def confirmed_gone(
         if count:
             _retraction_checks.add(count, {"source": source, "path": path, "outcome": outcome})
     return Confirmation(gone=gone, served=served)
+
+
+async def retract_confirmed(
+    media_items: MediaItemRepository,
+    events: EventPublisher,
+    commit: Callable[[], Awaitable[None]],
+    source_id: uuid.UUID,
+    gone: Collection[str],
+    *,
+    unseen_since: AwareDatetime,
+) -> int:
+    """Retract the `gone` rows not seen since `unseen_since`, and say so; how many changed.
+
+    The commit comes only when something was retracted, and before any client hears of
+    it. Then each title or episode a retracted row belongs to gets one `title.updated`
+    naming `availability`, sorted, so the order a client hears them in does not depend
+    on set iteration. An unmatched row is counted and names nothing.
+    """
+    retraction = await media_items.retract(source_id, gone, unseen_since=unseen_since)
+    if not retraction.retracted:
+        return 0
+    await commit()
+    for target in sorted(
+        retraction.targets, key=lambda one: (str(one.title_id), str(one.episode_id))
+    ):
+        if target.title_id is not None:
+            await events.publish(
+                ClientEvent(
+                    kind=ClientEventKind.TITLE_UPDATED,
+                    title_id=target.title_id,
+                    episode_id=target.episode_id,
+                    data={"fields": ["availability"]},
+                )
+            )
+    return retraction.retracted

@@ -102,6 +102,20 @@ class _CycledAdapter(FakeSourceAdapter):
         )
 
 
+async def test_confirmed_gone_counts_the_presence_path(
+    meter_reader: InMemoryMetricReader,
+) -> None:
+    adapter = _serving("kept-1", "kept-2")
+    answer = await confirmed_gone(
+        adapter, ["kept-1", "kept-2", "gone-1"], source=SOURCE.name, path="presence"
+    )
+    assert answer.gone == {"gone-1"}
+    assert retraction_checks(meter_reader) == {
+        (SOURCE.name, "presence", "gone"): 1.0,
+        (SOURCE.name, "presence", "served"): 2.0,
+    }
+
+
 @pytest.mark.parametrize("path", ["sweep", "push"])
 async def test_each_asked_id_is_counted_once_by_path_and_outcome(
     meter_reader: InMemoryMetricReader, path: Literal["sweep", "push"]

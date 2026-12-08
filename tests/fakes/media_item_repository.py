@@ -152,6 +152,18 @@ class FakeMediaItemRepository(MediaItemRepository):
             if (entry := self._items.get((source_id, external_id))) is not None and entry.available
         )
 
+    async def availability_page(
+        self, source_id: uuid.UUID, *, after: str | None, limit: int
+    ) -> list[tuple[str, bool]]:
+        # Python's code-point order, where Postgres uses the column's collation: the two
+        # agree on the ids the contract seeds, not on every string.
+        rows = sorted(
+            (external_id, entry.available)
+            for (owner, external_id), entry in self._items.items()
+            if owner == source_id and (after is None or external_id > after)
+        )
+        return rows[:limit]
+
     async def available_episodes_of(
         self, source_id: uuid.UUID, external_ids: Collection[str]
     ) -> frozenset[str]:

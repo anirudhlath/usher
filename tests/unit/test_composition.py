@@ -226,6 +226,7 @@ def _pipeline_over_fakes(
         row_provider_settings=FakeRowProviderSettingsRepository(),
         events=NullEventPublisher() if events is None else events,
         commit=settled,
+        rollback=unused,
     )
 
 

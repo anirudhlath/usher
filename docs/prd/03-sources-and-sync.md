@@ -359,7 +359,9 @@ the operator does not administer.
 
 **A delta walk resumes from the newest completed run of *either* item lane**
 (full or delta). A full walk ignores every cursor. `watch_state` is a third lane
-with its own cursor.
+with its own cursor. A `presence` run is the fourth kind: it lists every id the
+source serves and repairs what differs from Usher's rows. It is never a delta's
+cursor and is never resumed.
 
 **A watch-lane run is never resumed.** Each run starts afresh from the oldest of
 the lane's cursor and the cursor of each `failed` watch run of the source —
