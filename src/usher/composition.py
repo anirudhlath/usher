@@ -68,6 +68,7 @@ from usher.domain.bootstrap import BootstrapPhase, ImportRun, ImportRunStatus
 from usher.domain.enums import TitleKind
 from usher.domain.jobs import JobKind
 from usher.domain.source import Source
+from usher.domain.sync import SyncRunKind
 from usher.domain.watch import User
 from usher.ports.bulk import GenomeVector, ImdbAka, ImdbCreditNames, ImdbTitle
 from usher.ports.credentials import CredentialStore
@@ -133,6 +134,7 @@ from usher.services.jobs import (
     JobWorker,
 )
 from usher.services.matching import MatchService
+from usher.services.presence import GapCloser, PresencePass
 from usher.services.push import PushApplyService
 from usher.services.query_expansion import QueryExpansionService
 from usher.services.reconcile import ReconcileService
@@ -594,6 +596,101 @@ def build_push_applier(
         media_items=pipeline.media_items,
         cache=cache,
         max_items_per_event=settings.push_max_items_per_event,
+    )
+
+
+async def close_gap(
+    work: UnitOfWork,
+    settings: Settings,
+    source: Source,
+    adapter: SourceAdapter,
+    *,
+    user_id: Callable[[], Awaitable[uuid.UUID]],
+) -> None:
+    """PRD 03's reconnect delta: the item lane, then the watch lane."""
+    if settings.push_gap_close == "never":
+        # Before the unit of work: there is nothing to ask a database.
+        logger.info(
+            "not closing {source}'s push gap: USHER_PUSH_GAP_CLOSE=never, so anything "
+            "that changed while the channel was down waits for the next `usher sync`",
+            source=source.name,
+        )
+        return
+    async with work() as pipeline:
+        # The walk's own question, asked by the walk's own method, so the size this
+        # logs and the size it then performs cannot disagree, and one reader of
+        # `None` is shared with `reconcile()` instead of two.
+        cursor = await pipeline.reconcile.cursor_for(source, SyncRunKind.DELTA)
+        if cursor is None:
+            # The source's **name**, never its base URL and never anything from
+            # its credential row -- PRD 08's credentials-are-never-logged rule.
+            if settings.push_gap_close == "cursored":
+                logger.warning(
+                    "not closing {source}'s push gap: no item sync has ever completed "
+                    "for this source, so the reconnect delta would walk its entire "
+                    'library rather than a gap. Run `usher sync --source "{source}"` '
+                    "when you are ready for that walk, or set "
+                    "USHER_PUSH_GAP_CLOSE=always to have this lane do it unasked",
+                    source=source.name,
+                )
+                return
+            logger.warning(
+                "closing {source}'s push gap by walking its entire library: no item "
+                "sync has ever completed for this source, so this delta has no cursor "
+                "and reads every item the source has. USHER_PUSH_GAP_CLOSE=cursored "
+                "refuses this and leaves the first walk to `usher sync`",
+                source=source.name,
+            )
+        else:
+            logger.info(
+                "closing {source}'s push gap: a delta walk of everything changed since {since}",
+                source=source.name,
+                since=cursor.isoformat(),
+            )
+        await pipeline.reconcile.reconcile(
+            source,
+            SyncRunKind.DELTA,
+            adapter,
+            max_items=settings.push_gap_max_items,
+            # One stream, even unbounded and with no cursor: PRD 03 keeps the
+            # gap-closer off the planned walk.
+            plan=False,
+        )
+        # Unconditionally, after a bounded item walk as much as a whole one.
+        # `reconcile` never raises here: with `plan=False` it claims no run, so
+        # nothing refuses it. A truncated walk arrives as a returned `FAILED` run
+        # rather than as control flow, and the watch lane must still run -- a
+        # different lane with a different cursor.
+        await pipeline.watch.sync(source, adapter, user_id=await user_id())
+
+
+def build_presence_pass(
+    pipeline: Pipeline,
+    settings: Settings,
+    events: EventPublisher,
+    *,
+    close_gap: GapCloser,
+    max_retract_fraction: float | None = None,
+) -> PresencePass:
+    """One presence pass over `pipeline`'s session, publishing to `events`.
+
+    `max_retract_fraction` overrides `USHER_SYNC_MAX_RETRACT_FRACTION`, and the pass
+    reads at most `USHER_PUSH_GAP_MAX_ITEMS` ids it lacks.
+    """
+    return PresencePass(
+        runs=pipeline.runs,
+        media_items=pipeline.media_items,
+        ingest=pipeline.ingest,
+        events=events,
+        commit=pipeline.commit,
+        rollback=pipeline.rollback,
+        close_gap=close_gap,
+        max_retract_fraction=(
+            settings.sync_max_retract_fraction
+            if max_retract_fraction is None
+            else max_retract_fraction
+        ),
+        max_items=settings.push_gap_max_items,
     )
 
 

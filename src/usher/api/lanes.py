@@ -22,12 +22,12 @@ from usher.composition import (
     build_row_context,
     build_scheduler,
     build_worker,
+    close_gap,
     open_adapter,
     selected_sources,
 )
 from usher.config import Settings
 from usher.domain.source import Source
-from usher.domain.sync import SyncRunKind
 from usher.ports.embedding import Embedder
 from usher.ports.events import EventPublisher
 from usher.ports.llm import LLMClient
@@ -477,60 +477,7 @@ class LaneSupervisor:
 
     async def _close_gap(self, source: Source, adapter: SourceAdapter) -> None:
         """PRD 03's reconnect delta: the item lane, then the watch lane."""
-        if self._settings.push_gap_close == "never":
-            # Before the unit of work: there is nothing to ask a database.
-            logger.info(
-                "not closing {source}'s push gap: USHER_PUSH_GAP_CLOSE=never, so anything "
-                "that changed while the channel was down waits for the next `usher sync`",
-                source=source.name,
-            )
-            return
-        async with self._work() as pipeline:
-            # The walk's own question, asked by the walk's own method, so the size this
-            # logs and the size it then performs cannot disagree, and one reader of
-            # `None` is shared with `reconcile()` instead of two.
-            cursor = await pipeline.reconcile.cursor_for(source, SyncRunKind.DELTA)
-            if cursor is None:
-                # The source's **name**, never its base URL and never anything from
-                # its credential row -- PRD 08's credentials-are-never-logged rule.
-                if self._settings.push_gap_close == "cursored":
-                    logger.warning(
-                        "not closing {source}'s push gap: no item sync has ever completed "
-                        "for this source, so the reconnect delta would walk its entire "
-                        'library rather than a gap. Run `usher sync --source "{source}"` '
-                        "when you are ready for that walk, or set "
-                        "USHER_PUSH_GAP_CLOSE=always to have this lane do it unasked",
-                        source=source.name,
-                    )
-                    return
-                logger.warning(
-                    "closing {source}'s push gap by walking its entire library: no item "
-                    "sync has ever completed for this source, so this delta has no cursor "
-                    "and reads every item the source has. USHER_PUSH_GAP_CLOSE=cursored "
-                    "refuses this and leaves the first walk to `usher sync`",
-                    source=source.name,
-                )
-            else:
-                logger.info(
-                    "closing {source}'s push gap: a delta walk of everything changed since {since}",
-                    source=source.name,
-                    since=cursor.isoformat(),
-                )
-            await pipeline.reconcile.reconcile(
-                source,
-                SyncRunKind.DELTA,
-                adapter,
-                max_items=self._settings.push_gap_max_items,
-                # One stream, even unbounded and with no cursor: PRD 03 keeps the
-                # gap-closer off the planned walk.
-                plan=False,
-            )
-            # Unconditionally, after a bounded item walk as much as a whole one.
-            # `reconcile` never raises here: with `plan=False` it claims no run, so
-            # nothing refuses it. A truncated walk arrives as a returned `FAILED` run
-            # rather than as control flow, and the watch lane must still run -- a
-            # different lane with a different cursor.
-            await pipeline.watch.sync(source, adapter, user_id=await self._user_id())
+        await close_gap(self._work, self._settings, source, adapter, user_id=self._user_id)
 
     async def _write_push_available(self, source: Source, available: bool) -> None:
         async with self._work() as pipeline:

@@ -111,7 +111,7 @@ control that does nothing.
 
 ### Metrics — OpenTelemetry → Prometheus
 
-**Every row is emitted today. 48 rows: 47 instruments Usher declares, plus one
+**Every row is emitted today. 49 rows: 48 instruments Usher declares, plus one
 `FastAPIInstrumentor` supplies.**
 
 | Metric | Type | Labels | Emitted |
@@ -136,6 +136,7 @@ control that does nothing.
 | `usher.sync.retraction.fraction` | histogram | source, outcome | ✅ M10 |
 | `usher.sync.retraction.checks` | counter | source, path, outcome | ✅ confirmed retraction |
 | `usher.sync.unit.duration` | histogram | source, stage | ✅ fast first sync |
+| `usher.sync.repairs` | counter | source, kind | ✅ presence pass |
 | `usher.watch_state.run.duration` | histogram | source, status | ✅ M4 |
 | `usher.watch_state.backfilled` | counter | source | ✅ M4 |
 | `usher.source.request.duration` | histogram | source, op | ✅ M3 |
@@ -190,6 +191,11 @@ between.
 from the moment a walker claims the unit to the unit's last commit, recorded
 once for each unit that completes; a unit that fails records nothing. `stage` is
 `seed`, `titles` or `episodes`.
+
+**`usher.sync.repairs` counts what a presence pass repaired**: `kind` is
+`retracted`, `created` or `restored`, the drift push and deltas missed. Every
+pass that records a run adds all three kinds, zeros included, whether it
+completed or failed, so each series exists from a source's first pass.
 
 **The three scheduler rows.** `job` is the scheduled job's name, which is
 stable.
