@@ -363,15 +363,16 @@ the operator does not administer.
 **A presence pass compares the source's list of ids with the rows Usher holds.**
 A source with no completed full walk is skipped: the pass asks and writes
 nothing, and the scheduled job answers that it did no work when it passed over
-no other source either. An available row the listing does not name is a candidate; the pass asks the source about each one,
-retracts those it confirms gone, and writes nothing to a candidate the source
-still serves. A row Usher holds retracted that no listing names is never asked
-about. Each pass records a `presence` run, whose heartbeat moves when it starts,
-just before and just after its gap close, and at least once a minute while it
-lists, asks or reads, but not during the gap close: a gap close that outlasts 10
-minutes leaves the run looking abandoned to a second pass started by hand in
-that window. A pass that breaks on an error that is neither the source's nor one
-of its own bounds closes its run `failed` with the error, as last committed.
+no other source either. An available row the listing does not name is a
+candidate; the pass asks the source about each one, retracts those it confirms
+gone, and writes nothing to a candidate the source still serves. A row Usher
+holds retracted that no listing names is never asked about. Each pass records a
+`presence` run, whose heartbeat moves when it starts, just before and just after
+its gap close, and at least once a minute while it lists, asks or reads, but not
+during the gap close: a gap close that outlasts 10 minutes leaves the run
+looking abandoned to a second pass started by hand in that window. A pass that
+breaks on an error that is neither the source's nor one of its own bounds closes
+its run `failed` with the error, as last committed.
 
 **A delta walk resumes from the newest completed run of *either* item lane**
 (full or delta). A full walk ignores every cursor. `watch_state` is a third lane
