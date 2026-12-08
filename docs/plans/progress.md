@@ -230,14 +230,14 @@ the same union.
 ## Self-healing sync, slice 2 (from docs/specs/2026-11-05-self-healing-sync-design.md)
 | Task | What it delivers | Plan file | Status |
 |---|---|---|---|
-| 1 | `list_ids`: every id a source lists, on its own page size climbing from 10,000 to 50,000 | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 2 | What the pass stands on: the `presence` run kind, a keyset read of a source's rows, and the push lane's retraction and the walk's heartbeat shared | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 3 | The presence pass: list every id, retract what the source confirms gone, read what it lists that Usher does not hold, and count the repairs | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 4 | `usher sync --kind presence`, and `usher sync-status` names the newest run of every kind | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 5 | The scheduled job `sync.presence`: due by the newer of pass and walk, an hour after a connection asks, a rejected login held a day, and `usher.sync.age` | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 6 | Passes run by themselves: a second scheduler in the server and in `usher schedule`, and a push connection asks for a pass | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 7 | `scheduled_job`, the `Sync stale` alert and the sync panels | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
-| 8 | Status rows and the PR | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
+| 1 | `list_ids`: every id a source lists, on its own page size climbing from 10,000 to 50,000 | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 2 | What the pass stands on: the `presence` run kind, a keyset read of a source's rows, and the push lane's retraction and the walk's heartbeat shared | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 3 | The presence pass: list every id, retract what the source confirms gone, read what it lists that Usher does not hold, and count the repairs | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 4 | `usher sync --kind presence`, and `usher sync-status` names the newest run of every kind | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 5 | The scheduled job `sync.presence`: due by the newer of pass and walk, an hour after a connection asks, a rejected login held a day, and `usher.sync.age` | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 6 | Passes run by themselves: a second scheduler in the server and in `usher schedule`, and a push connection asks for a pass | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 7 | `scheduled_job`, the `Sync stale` alert and the sync panels | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
+| 8 | Status rows and the PR | docs/plans/2026-11-18-presence-pass.md | ✅ landed, acceptance pending |
 | 9 | Live acceptance over the first passes, and a week of repairs; the two plants are owner-gated | docs/plans/2026-11-18-presence-pass.md | 📋 planned |
 
 **Slice 2 has its own table, for slice 1's reason:** a row under slice 1's
