@@ -224,7 +224,7 @@ Push is the fast path, never the only path.
 | **Push** | WebSocket event | Apply it inline when it is small; defer to a delta when it is large. A removal is always applied inline, asking the source a hundred items a request. A `WATCH_STATE_CHANGED` carrying its own payload merges with no request at all; one naming more than `push_max_items_per_event` items with no payload becomes a delta walk |
 | **Reconnect delta** | Socket re-established, or a push event deferred to a delta | Items changed since the last cursor. Bounded by `USHER_PUSH_GAP_MAX_ITEMS`, and **refused outright when there is no cursor** under `USHER_PUSH_GAP_CLOSE`'s `cursored` default |
 | **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; between walks, where the scheduler runs passes, the presence pass finds removals and new rows | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
-| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), and within an hour of a push connection, wherever the scheduler runs: `USHER_SCHEDULER_ENABLED=true`, which is off by default, or `usher schedule`. Otherwise a pass runs only by hand, with `usher sync --kind presence`. Under `USHER_PUSH_GAP_CLOSE=never` a connection asks for nothing, so a pass runs by its period alone | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
+| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), wherever the scheduler runs: `USHER_SCHEDULER_ENABLED=true` in the server or bare `usher push`, which is off by default, or `usher schedule`. In the server and bare `usher push`, a push connection also asks for a pass within an hour, except under `USHER_PUSH_GAP_CLOSE=never`, where a connection asks for nothing. `usher schedule` runs no push lanes, so there a pass runs by its period alone. Otherwise a pass runs only by hand, with `usher sync --kind presence` | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
 
 **A triggered sync is a queued job, never a walk run inside the request.** The
 route enqueues `JobKind.SYNC` — the item lane then the watch lane — and its 202
@@ -362,8 +362,8 @@ the operator does not administer.
 
 **A presence pass compares the source's list of ids with the rows Usher holds.**
 A source with no completed full walk is skipped: the pass asks and writes
-nothing, and the scheduled job answers that it did no work. An available row the
-listing does not name is a candidate; the pass asks the source about each one,
+nothing, and the scheduled job answers that it did no work when it passed over
+no other source either. An available row the listing does not name is a candidate; the pass asks the source about each one,
 retracts those it confirms gone, and writes nothing to a candidate the source
 still serves. A row Usher holds retracted that no listing names is never asked
 about. Each pass records a `presence` run, whose heartbeat moves when it starts,

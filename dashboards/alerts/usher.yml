@@ -238,9 +238,14 @@ groups:
             identity. Panel: "Push connection uptime" on dashboard 3
             (Pipeline, uid usher-pipeline), which plots this series beside
             usher_source_push_reconnects_total. Where the scheduler runs
-            presence passes, they cover the gap while this is firing (PRD 03),
-            so the data is not lost -- it is late. Not when the source rejected
-            the login: then the passes are held for a day as well.
+            presence passes, each pass finds what was added and what was
+            removed while the channel is down (PRD 03). A pass first closes
+            the gap as a reconnect does, which reads what changed, unless
+            USHER_PUSH_GAP_CLOSE=never: under never a pass covers additions
+            and removals, not edits or watch state. If the source rejected
+            the login, a pass is refused as well, and once one has been,
+            passes are held for a day; the hold does not begin with the
+            lane's rejection.
 
       - alert: Sync stale
         # PRD 10: "`sync.age` above 18 h for 15 min."

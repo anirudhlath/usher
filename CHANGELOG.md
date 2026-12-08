@@ -17,9 +17,11 @@ Versioning is `0.x` while the wire contract may still move —
   `usher sync-status` now also lists the newest run of every kind.
 - **Presence passes run by themselves.** With `USHER_SCHEDULER_ENABLED=true`, or
   under `usher schedule`, the `sync.presence` job passes over each source every
-  `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off), and within an hour
-  of a push connection unless `USHER_PUSH_GAP_CLOSE=never`. Sync jobs run on a
-  scheduler of their own, so a pass never waits behind the neighbour rebuild.
+  `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off). In the server and
+  bare `usher push` it also passes within an hour of a push connection, unless
+  `USHER_PUSH_GAP_CLOSE=never`; `usher schedule` runs no push lanes, so there it
+  runs by the period alone. Sync jobs run on a scheduler of their own, so a pass
+  never waits behind the neighbour rebuild.
 - The gauge `usher.sync.age` shows how long since each source's newest
   completed presence pass or full walk, or since the source was added when it
   has neither, and the counter `usher.sync.repairs` what the passes repaired.
@@ -44,9 +46,9 @@ Versioning is `0.x` while the wire contract may still move —
   equal to turn adaptation off. The gauge `usher.source.listing.page_size`
   shows the size, and every change logs one INFO line. Dashboard 3 draws the
   gauge.
-- The counter `usher.sync.retraction.checks` counts the items a sweep or a
-  push removal asked the server about, by `path` (`sweep` or `push`) and
-  `outcome` (`gone` or `served`). Dashboard 3 draws it.
+- The counter `usher.sync.retraction.checks` counts the items a sweep, a push
+  removal or a presence pass asked the server about, by `path` (`sweep`, `push`
+  or `presence`) and `outcome` (`gone` or `served`). Dashboard 3 draws it.
 - Listing requests to a source are capped at `USHER_SYNC_WALKERS` (default 4)
   and back off on their own: an outage or a 429 drops the cap to one,
   and every ten pages that succeed raise it by one. The gauge

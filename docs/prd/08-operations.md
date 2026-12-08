@@ -395,7 +395,7 @@ expression, no calendar, no timezone, no dependency graph:
 | `search_queries` retention | `DELETE FROM search_queries WHERE at < :cutoff`, chunked, a commit per chunk | `min(min(search_queries.at) + window, now)` | 1 day |
 | the neighbour rebuild | `usher similar --rebuild`'s batch, `resume=True` | `min(title_neighbors.computed_at)` | `USHER_SIMILAR_REBUILD_PERIOD_HOURS`, 24 h |
 | `seed_rows.build` | each due seed's Because You Watched row ([06](06-rows-and-recommendations.md)), one at a time, over the household's 12 most recent titles, a commit per seed | when this process last completed a run, held in memory, so `None` until one has | 15 min |
-| `sync.presence` | a presence pass over each due enabled source, oldest first ([03](03-sources-and-sync.md)) | per enabled source, the newest completed presence pass or full walk, and the oldest of those | `USHER_PRESENCE_PERIOD_HOURS`, 6 h, or 1 h after a push connection, which under `USHER_PUSH_GAP_CLOSE=never` asks for nothing; 0 registers no job |
+| `sync.presence` | a presence pass over each due enabled source, oldest first ([03](03-sources-and-sync.md)) | per enabled source, the newest completed presence pass or full walk, and the oldest of those | `USHER_PRESENCE_PERIOD_HOURS`, 6 h, or 1 h after a push connection in a process running push lanes (the server or bare `usher push`, never `usher schedule`), which under `USHER_PUSH_GAP_CLOSE=never` asks for nothing; 0 registers no job |
 
 **Sync jobs run on a scheduler of their own**, so a presence pass never waits
 behind the neighbour rebuild. A rejected login holds a source's passes for a day,
