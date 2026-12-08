@@ -378,7 +378,8 @@ lost items since would skip some. **Until a source has completed one
 `watch_state` run, its watch lane has no cursor**, and a run with no cursor asks
 the source only for what the account has played or holds a resume position in —
 two filtered listings, a few requests on most libraries — and merges nothing
-else. Nothing schedules it except the gap close each presence pass begins with.
+else. Nothing schedules it except the gap close each presence pass begins with,
+which under `USHER_PUSH_GAP_CLOSE=never` runs no watch lane.
 A watch run moves its heartbeat when it starts, with every batch it commits,
 and at least once a minute between commits, also while it waits on a page.
 Before it starts, a run closes its source's watch runs still `running` whose

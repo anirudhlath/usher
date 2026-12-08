@@ -18,8 +18,8 @@ Versioning is `0.x` while the wire contract may still move —
 - **Presence passes run by themselves.** With `USHER_SCHEDULER_ENABLED=true`, or
   under `usher schedule`, the `sync.presence` job passes over each source every
   `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off), and within an hour of
-  a push connection. Sync jobs run on a scheduler of their own, so a pass never
-  waits behind the neighbour rebuild.
+  a push connection unless `USHER_PUSH_GAP_CLOSE=never`. Sync jobs run on a
+  scheduler of their own, so a pass never waits behind the neighbour rebuild.
 - A `seed_row` job builds one title's Because You Watched row. Reading the
   similar titles of an enriched title whose row is due queues it when
   `USHER_LLM_ENABLED=true`, and the title page waits for it for up to a minute.
