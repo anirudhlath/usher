@@ -141,7 +141,7 @@ control that does nothing.
 | `usher.source.request.duration` | histogram | source, op | ✅ M3 |
 | `usher.source.throttle.wait` | histogram | source | ✅ M10 |
 | `usher.source.listing.concurrency` | gauge | source | ✅ fast first sync |
-| `usher.source.listing.page_size` | gauge | source | ✅ adaptive page size |
+| `usher.source.listing.page_size` | gauge | source, listing | ✅ adaptive page size |
 | `usher.source.push.connected` | gauge | source | ✅ M5 |
 | `usher.source.push.reconnects` | counter | source | ✅ M5 |
 | `usher.source.push.events` | counter | source, kind | ✅ M5 |
@@ -182,7 +182,9 @@ hands the writer at least 10% more items a second per walker, settles a step
 back when one does not and tries again after 100 pages, and halves when a
 listing page fails as unreachable
 ([03](03-sources-and-sync.md#walking-the-library)). Every change also logs one
-INFO line naming the source and the sizes it moved between.
+INFO line naming the source and the sizes it moved between. The `listing` label
+is `items` for the walks and `ids` for the presence pass's id listing, which
+climbs from 10,000 to 50,000 on its own.
 
 **`usher.sync.unit.duration` is seconds per unit of a whole-library walk**,
 from the moment a walker claims the unit to the unit's last commit, recorded

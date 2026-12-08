@@ -285,7 +285,17 @@ def test_only_report_writes_the_gauge_labelled_by_source() -> None:
     sizer.failed(sizer.trial)
     assert page_sizes(reader) == [], "a failure writes nothing"
     sizer.report()
-    assert page_sizes(reader) == [(4_000, {"source": SOURCE_NAME})]
+    assert page_sizes(reader) == [(4_000, {"source": SOURCE_NAME, "listing": "items"})]
+
+
+def test_a_sizer_labels_its_listing() -> None:
+    """The id listing's sizer says so, and a sizer that names no listing is a walk's."""
+    reader = InMemoryMetricReader()
+    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+    PageSizer(2, 8, source="A", listing="ids").report()
+    assert page_sizes(reader) == [(2, {"source": "A", "listing": "ids"})]
+    PageSizer(2, 8, source="A").report()
+    assert page_sizes(reader) == [(2, {"source": "A", "listing": "items"})]
 
 
 def test_each_gauge_read_returns_only_the_gauge_it_names() -> None:
@@ -301,7 +311,7 @@ def test_each_gauge_read_returns_only_the_gauge_it_names() -> None:
     labels = {"source": SOURCE_NAME}
     limit.succeeded()
     sizer.report()
-    assert page_sizes(reader) == [(1_000, labels)]
+    assert page_sizes(reader) == [(1_000, labels | {"listing": "items"})]
     limit.succeeded()
     sizer.report()
     assert gauge_readings(reader, "usher.source.listing.concurrency") == [(3, labels)]

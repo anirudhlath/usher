@@ -1105,7 +1105,7 @@ def test_the_retraction_panel_draws_checks_by_path_and_outcome() -> None:
 
 
 def test_the_page_size_panel_draws_the_listing_page_size_by_source() -> None:
-    """One line per source: a max by `source`, as panel 11 draws the listing limit."""
+    """One line per source and listing: a max by both, as panel 11 draws the listing limit."""
     page_size = [
         panel
         for panel in _live_panels(_PIPELINE)
@@ -1122,7 +1122,7 @@ def test_the_page_size_panel_draws_the_listing_page_size_by_source() -> None:
         f"`_ratio` its unit puts in the name, so it draws nothing: {expr}"
     )
     assert _AGGREGATION.findall(expr) == ["max"], expr
-    assert [labels for labels, _operand in _aggregations(expr)] == [{"source"}], expr
+    assert [labels for labels, _operand in _aggregations(expr)] == [{"source", "listing"}], expr
     assert re.findall(r"\b(by|without)\s*\(", expr) == ["by"], (
         f"the page-size panel must group `by`, as `without (source)` merges the sources: {expr}"
     )

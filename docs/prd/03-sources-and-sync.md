@@ -93,7 +93,9 @@ recovers them.
 
 `list_items` and `watch_state` page over the source's own listing, asking for
 the next page while the current one is written — one page read ahead, cancelled
-when the walk stops:
+when the walk stops. Beside `list_items`, `list_ids` lists the ids alone, on the
+walk's sort, with a page size of its own that starts at 10,000 and climbs to
+50,000 the way the walk's size below climbs from `USHER_SOURCE_PAGE_SIZE`:
 
 - **Pages start at `USHER_SOURCE_PAGE_SIZE` items and adapt up to
   `USHER_SOURCE_PAGE_SIZE_MAX`** (defaults **1,000** and **10,000**, both at

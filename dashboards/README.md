@@ -1281,11 +1281,13 @@ process has its own series. To count across them, sum each process's
 `timeseries`, Prometheus, beside panel 11.
 
 ```
-max by (source) (usher_source_listing_page_size_ratio)
+max by (source, listing) (usher_source_listing_page_size_ratio)
 ```
 
-`usher.source.listing.page_size`, labelled `source`: the items that source's
-adapter asks for in its next listing request. It starts at
+`usher.source.listing.page_size`, labelled `source` and `listing`: the items
+that source's adapter asks for in its next listing request. The `listing` label
+is `items` for the walks and `ids` for the presence pass's id listing, which
+climbs from 10,000 to 50,000 on its own. It starts at
 `USHER_SOURCE_PAGE_SIZE` and moves up to `USHER_SOURCE_PAGE_SIZE_MAX`, doubling
 while a doubling hands the writer at least 10% more items a second per walker,
 and settles a step back after the first doubling that does not. A listing page

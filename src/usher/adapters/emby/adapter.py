@@ -16,7 +16,7 @@ from collections.abc import (
 from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import replace
 from itertools import batched
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 import httpx
@@ -27,6 +27,7 @@ from pydantic import AwareDatetime
 from usher.adapters.emby.limit import ListingLimit
 from usher.adapters.emby.mapping import (
     TICKS_PER_SECOND,
+    as_text,
     emby_datetime,
     to_source_item,
     to_watch_state,
@@ -105,6 +106,11 @@ ITEM_FIELDS = (
     "ProviderIds,MediaSources,DateCreated,ProductionYear,RunTimeTicks,"
     "OriginalTitle,ParentIndexNumber,IndexNumber,SeriesId,SeriesName"
 )
+
+# An id listing asks only for what paging judges a moved page by, on a page size of its own.
+ID_FIELDS: Final = "DateCreated"
+ID_PAGE_SIZE: Final = 10_000
+ID_PAGE_SIZE_MAX: Final = 50_000
 
 # Two different delta filters, because a library edit and a watch-state change do not
 # touch the same timestamp.
@@ -185,6 +191,17 @@ def _listed_state(payload: dict[str, Any], user_id: str) -> SourceWatchState | N
     return to_watch_state(payload, source_user_id=user_id, play_history_is_trustworthy=False)
 
 
+def _listed_id(entry: Mapping[str, Any]) -> str:
+    """An id listing entry's `Id`, which it must carry as the walk's parser requires."""
+    external_id = as_text(entry.get("Id"))
+    if external_id is None:
+        raise PortDataMalformed(
+            "Emby's id listing carried an entry with no Id",
+            detail=str(entry.get("Name", "<unnamed>"))[:60],
+        )
+    return external_id
+
+
 def _listing_query(
     since_param: str, since: AwareDatetime | None, *, filters: str | None = None
 ) -> dict[str, str]:
@@ -243,6 +260,8 @@ class EmbyAdapter(SourceAdapter):
         client: httpx.AsyncClient | None = None,
         page_size: int = 1000,
         page_size_max: int | None = None,
+        id_page_size: int = ID_PAGE_SIZE,
+        id_page_size_max: int = ID_PAGE_SIZE_MAX,
         max_pages: int = MAX_PAGES,
         unit_max_items: int = 100_000,
         listing_concurrency: int = 4,
@@ -259,6 +278,9 @@ class EmbyAdapter(SourceAdapter):
         self._sleep = sleep
         self._sizer = PageSizer(
             page_size, page_size if page_size_max is None else page_size_max, source=source.name
+        )
+        self._id_sizer = PageSizer(
+            id_page_size, id_page_size_max, source=source.name, listing="ids"
         )
         self._max_pages = max_pages
         self._unit_max_items = unit_max_items
@@ -399,7 +421,9 @@ class EmbyAdapter(SourceAdapter):
         self, query: Mapping[str, str], *, start_index: int
     ) -> AsyncGenerator[dict[str, Any]]:
         """Every new entry of one listing, from `start_index` to its end."""
-        async with aclosing(self._pages(query, start_index=start_index)) as pages:
+        async with aclosing(
+            self._pages(query, start_index=start_index, sizer=self._sizer)
+        ) as pages:
             async for entries, _, _ in pages:
                 for entry in entries:
                     yield entry
@@ -409,6 +433,7 @@ class EmbyAdapter(SourceAdapter):
         query: Mapping[str, str],
         *,
         start_index: int,
+        sizer: PageSizer,
         path: str | None = None,
         after: int | None = None,
         until: int | None = None,
@@ -423,9 +448,9 @@ class EmbyAdapter(SourceAdapter):
         page by, and `until` ends the walk on the page whose last key passes it. A page that
         moved is logged and not yielded. `start_index` is the resume point, never defaulted.
 
-        Each request asks for the page sizer's size when it goes out, each page is judged
-        short against the size its own request asked for, and each hand-off is timed for
-        the sizer against this listing's last.
+        Each request asks for `sizer`'s size when it goes out, each page is judged short
+        against the size its own request asked for, and each hand-off is timed for `sizer`
+        against this listing's last.
         """
         if path is None:
             path = await self._items_path()
@@ -439,8 +464,9 @@ class EmbyAdapter(SourceAdapter):
 
         def ask(start: int, *, count: bool) -> tuple[asyncio.Task[dict[str, Any]], int, int]:
             """The request for the page at `start`, with the size and trial it went out at."""
-            size, trial = self._sizer.size, self._sizer.trial
-            return self._read(path, query, start, size, count=count, trial=trial), size, trial
+            size, trial = sizer.size, sizer.trial
+            task = self._read(path, query, start, size, count=count, trial=trial, sizer=sizer)
+            return task, size, trial
 
         pending = ask(window.start, count=True)
         # When this listing last handed off a page, and the trial that page was asked in.
@@ -452,7 +478,7 @@ class EmbyAdapter(SourceAdapter):
             for number in range(1, self._max_pages + 1):
                 task, asked, trial = pending
                 body = await task
-                self._sizer.report()
+                sizer.report()
                 entries = body.get("Items")
                 if not isinstance(entries, list):
                     # Not a truncation: a caller must be able to tell "the library
@@ -493,7 +519,7 @@ class EmbyAdapter(SourceAdapter):
                 # a moved one, whose time includes the moved page's; and the ending page,
                 # usually short of a full one.
                 if last is not None and not page.ended:
-                    self._sizer.handed_off(
+                    sizer.handed_off(
                         len(page.fresh),
                         now - last[0],
                         trial=last[1],
@@ -520,6 +546,7 @@ class EmbyAdapter(SourceAdapter):
         *,
         count: bool,
         trial: int,
+        sizer: PageSizer,
     ) -> asyncio.Task[dict[str, Any]]:
         """One page's request, started now and awaited when the walk reaches it."""
         params = {
@@ -528,7 +555,7 @@ class EmbyAdapter(SourceAdapter):
             "Limit": str(limit),
             "EnableTotalRecordCount": "true" if count else "false",
         }
-        return asyncio.create_task(self._page(path, params, start, trial=trial))
+        return asyncio.create_task(self._page(path, params, start, trial=trial, sizer=sizer))
 
     async def _items_path(self) -> str:
         return f"/Users/{_segment(await self._session.user_id())}/Items"
@@ -545,7 +572,9 @@ class EmbyAdapter(SourceAdapter):
 
         Each page's checkpoint is the window's anchor after it, in decimal.
         """
-        listing = self._pages(query, start_index=start_index, after=after, until=until)
+        listing = self._pages(
+            query, start_index=start_index, sizer=self._sizer, after=after, until=until
+        )
         async with aclosing(listing) as pages:
             async for entries, resume_at, anchor in pages:
                 items = tuple(item for item in map(to_source_item, entries) if item is not None)
@@ -558,6 +587,7 @@ class EmbyAdapter(SourceAdapter):
         params: Mapping[str, str],
         start: int,
         *,
+        sizer: PageSizer,
         op: str = "list",
         trial: int | None = None,
     ) -> dict[str, Any]:
@@ -573,7 +603,7 @@ class EmbyAdapter(SourceAdapter):
         Each attempt holds one of the listing limit's slots, and the wait between
         attempts holds none. A failure of the kind asked again drops the limit to
         one; a success counts towards raising it. An outage on a listing page, which
-        names its `trial`, also halves the page size.
+        names its `trial`, also halves `sizer`'s page size.
 
         Giving up raises `PortUnavailable` naming the attempts, whatever the last
         failure was. `op` labels the request's span and duration, so a count, a views
@@ -596,7 +626,7 @@ class EmbyAdapter(SourceAdapter):
                     raise
                 self._listing_limit.failed()
                 if trial is not None and isinstance(exc, PortUnavailable):
-                    self._sizer.failed(trial)
+                    sizer.failed(trial)
                 if first_failure is None:
                     first_failure = self._clock()
                 if attempt == attempts:
@@ -636,6 +666,21 @@ class EmbyAdapter(SourceAdapter):
                 item = to_source_item(payload)
                 if item is not None:
                     yield item
+
+    def list_ids(self) -> AsyncGenerator[list[str]]:
+        return self._list_ids()
+
+    async def _list_ids(self) -> AsyncGenerator[list[str]]:
+        query = {
+            **_listing_query(LIBRARY_SINCE_PARAM, None),
+            "Fields": ID_FIELDS,
+            "EnableUserData": "false",
+            "EnableImages": "false",
+        }
+        listing = self._pages(query, start_index=0, sizer=self._id_sizer)
+        async with aclosing(listing) as pages:
+            async for entries, _, _ in pages:
+                yield [_listed_id(entry) for entry in entries]
 
     async def plan_walk(self) -> WalkPlan:
         """The seed, each library's titles, then its episodes in chunks, largest first.
@@ -765,7 +810,8 @@ class EmbyAdapter(SourceAdapter):
         listings.append((NEXT_UP_PATH, {"UserId": user_id, "Fields": ITEM_FIELDS}))
         yielded: set[str] = set()
         for path, query in listings:
-            async with aclosing(self._pages(query, start_index=0, path=path)) as pages:
+            listing = self._pages(query, start_index=0, sizer=self._sizer, path=path)
+            async with aclosing(listing) as pages:
                 async for entries, _, _ in pages:
                     fresh = [
                         item
@@ -788,7 +834,7 @@ class EmbyAdapter(SourceAdapter):
         in the error a body with no `Items` array raises.
         """
         params = {"Ids": ",".join(chunk), "Fields": ITEM_FIELDS, "Limit": str(len(chunk))}
-        body = await self._page(await self._items_path(), params, 0, op=op)
+        body = await self._page(await self._items_path(), params, 0, sizer=self._sizer, op=op)
         entries = body.get("Items")
         if not isinstance(entries, list):
             raise PortDataMalformed(f"Emby's {what} listing carried no Items array")
@@ -829,7 +875,9 @@ class EmbyAdapter(SourceAdapter):
     async def _views(self) -> list[tuple[str, str]]:
         """The account's libraries, as `(id, name)`."""
         user_id = await self._session.user_id()
-        body = await self._page(f"/Users/{_segment(user_id)}/Views", {}, 0, op="views")
+        body = await self._page(
+            f"/Users/{_segment(user_id)}/Views", {}, 0, sizer=self._sizer, op="views"
+        )
         entries = body.get("Items")
         if not isinstance(entries, list):
             raise PortDataMalformed("Emby's view listing carried no Items array")
@@ -861,7 +909,7 @@ class EmbyAdapter(SourceAdapter):
             params["ParentId"] = view_id
         if filters is not None:
             params["Filters"] = filters
-        body = await self._page(await self._items_path(), params, 0, op="count")
+        body = await self._page(await self._items_path(), params, 0, sizer=self._sizer, op="count")
         total = body.get("TotalRecordCount")
         # A count the server left out is not a count of nothing: a source total
         # read as zero would pass every coverage check.
@@ -887,6 +935,7 @@ class EmbyAdapter(SourceAdapter):
                         "EnableTotalRecordCount": "false",
                     },
                     chunk.lower,
+                    sizer=self._sizer,
                     op="boundary",
                 )
                 for chunk in chunks

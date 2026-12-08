@@ -36,9 +36,12 @@ class PageSizer:
     hand-off's concurrency and any other keeps its predecessor's. There is none until
     the sizer counts its first hand-off, which sets it. A hand-off or a failure of a
     request made in an earlier trial is ignored.
+
+    Its gauge is labelled by source and by `listing`: `items` for a walk, `ids` for an
+    id listing.
     """
 
-    def __init__(self, floor: int, ceiling: int, *, source: str) -> None:
+    def __init__(self, floor: int, ceiling: int, *, source: str, listing: str = "items") -> None:
         if floor < 1:
             raise ValueError(f"a page sizer needs a floor of at least one item, not {floor}")
         if ceiling < floor:
@@ -46,7 +49,7 @@ class PageSizer:
         self._floor = floor
         self._ceiling = ceiling
         self._source = source
-        self._labels = {"source": source}
+        self._labels = {"source": source, "listing": listing}
         self._size = floor
         self._climbing = True
         # The size it last climbed from and the rate that size handed items off at.
