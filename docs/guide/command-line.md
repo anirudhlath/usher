@@ -148,10 +148,11 @@ usher sync-status                       # recent runs, the newest of each kind, 
 - **The retraction guard** refuses a walk that left more than
   `USHER_SYNC_MAX_RETRACT_FRACTION` (25%) of a source's items unlisted, and
   changes nothing. If you really did remove that much, run the walk with
-  `--allow-full-retraction`. A presence pass has the same guard, and takes the
-  same flag as `usher sync --kind presence --allow-full-retraction`. A walk marks an item unavailable only once the
-  server confirms it is gone. An item the server still serves but did not
-  list, such as a film's second version, stays available.
+  `--allow-full-retraction`. A presence pass has the same guard and takes the
+  same flag: `usher sync --kind presence --allow-full-retraction`. A walk marks
+  an item unavailable only once the server confirms it is gone. An item the
+  server still serves but did not list, such as a film's second version, stays
+  available.
 - **Removed films, series and episodes reach Usher as they happen.** When the
   server reports items removed, Usher asks it about each one it holds, and
   marks unavailable those it confirms gone, however many there are. A removed

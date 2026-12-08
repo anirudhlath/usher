@@ -108,10 +108,10 @@ from usher.telemetry import (
 # `BootstrapPhase` that are *steps*. Three of its edges are required ordering
 # rather than style.
 PHASES = tuple(phase.value for phase in BootstrapPhase)
-# The two lanes `ReconcileService` walks `list_items` for. `watch_state` is a
-# real `SyncRunKind` and is deliberately absent: `sync` always runs it after
-# the item walk, so offering it as an *alternative* would let an operator ask
-# for a run that walks `list_items` and labels itself a lane the sweep then
+# `full` and `delta` are the lanes `ReconcileService` walks `list_items` for, and
+# `presence` is a pass, which no walk serves. `watch_state` is a real `SyncRunKind`
+# and deliberately absent: `sync` runs it after the item walk, so offering it would
+# let an operator ask for a run that walks `list_items` under a lane the sweep then
 # declines to act on.
 SYNC_KINDS = ("full", "delta", "presence")
 # How long `work` waits after a pass that claimed nothing. Not a setting: it
@@ -416,15 +416,15 @@ def _sync_failed(
     process's walk of that source and kind is still alive, and a pass is skipped
     when no full walk of its source has completed.
 
-    **`--allow-full-retraction` is named only when a retraction refusal is among
-    them**, and that is the whole reason `RETRACTION_ERROR_CODE` exists. A
-    presence pass's refusal names `usher sync --kind presence`, and a walk's
-    sweep names the whole-library walk. It is
-    the one failure here an operator has a command for; a read timeout is not,
-    and an escape hatch offered for every failure is one people learn to paste
-    without reading. `error_code` is what is matched rather than the refusal's
-    English, because that sentence is built from three numbers in
-    `ports/ingest.py` and is a standing candidate for rewording.
+    **`--allow-full-retraction` is named only when a retraction refusal is among the
+    failures**, and that is the whole reason `RETRACTION_ERROR_CODE` exists. A presence
+    pass's refusal names `usher sync --kind presence --allow-full-retraction`, and a
+    walk's sweep names `usher sync --allow-full-retraction`. A retraction refusal is
+    the one failure here an operator has a command for; a read timeout is not, and an
+    escape hatch offered for every failure is one people learn to paste without
+    reading. `error_code` is what is matched rather than the refusal's English,
+    because that sentence is built from three numbers in `ports/ingest.py` and is a
+    standing candidate for rewording.
     """
     lines: list[str] = []
     if runs:

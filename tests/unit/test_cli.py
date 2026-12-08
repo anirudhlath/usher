@@ -2184,8 +2184,10 @@ def test_a_plan_that_knew_no_counts_prints_its_expectation_as_unknown() -> None:
 
 
 # -- `usher sync --kind presence` ------------------------------------------------
-# These stand in for `build_presence_pass`: the pass is Task 3's and has its own cases,
-# and what is under test here is what `_sync` hands it and does with its answer.
+# These stand in for `build_presence_pass`, so they show what `_sync` hands the pass and
+# does with its answer. A real pass with a real closer is run by
+# `test_a_presence_sync_retracts_what_is_gone_and_reads_what_is_missing` in
+# `tests/integration/test_cli_pipeline.py`.
 
 
 def test_sync_takes_presence_as_a_kind() -> None:
@@ -2214,7 +2216,10 @@ class _ClosingAdapter:
 
 @dataclasses.dataclass
 class _PresenceHarness:
-    """What `usher sync --kind presence` runs against, with the pass stood in for."""
+    """What `usher sync --kind presence` runs against, with the pass stood in for.
+
+    It shows what `_sync` does with the pass's answer, and nothing of the pass itself.
+    """
 
     sources: list[Source]
     runs: FakeSyncRunRepository
@@ -2350,6 +2355,7 @@ def test_a_failed_presence_pass_exits_non_zero_and_names_the_flag_on_a_ceiling(
 
     message = str(exit_info.value.code)
     assert exit_info.value.code != 0
+    assert [one.closed for one in harness.adapters] == [1], "a failed pass closes its adapter"
     assert "`usher sync --kind presence --allow-full-retraction`" in message
     assert "usher sync --allow-full-retraction" not in message, (
         "the sweep's line sends an operator to a whole-library walk"
@@ -2359,11 +2365,12 @@ def test_a_failed_presence_pass_exits_non_zero_and_names_the_flag_on_a_ceiling(
 def test_a_skipped_presence_pass_exits_non_zero_and_says_why(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _presence_harness(monkeypatch, answers={"cli-a": None})
+    harness = _presence_harness(monkeypatch, answers={"cli-a": None})
 
     code, printed = merged(["sync", "--kind", "presence"])
 
     assert code not in (0, None)
+    assert [one.closed for one in harness.adapters] == [1], "a skipped pass closes its adapter"
     assert (
         "skipped cli-a: a presence pass needs a completed full walk; run `usher sync` first"
         in printed.splitlines()
@@ -2371,7 +2378,11 @@ def test_a_skipped_presence_pass_exits_non_zero_and_says_why(
 
 
 def test_a_presence_sync_by_hand_ignores_the_days_hold(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A login rejected an hour ago holds the scheduled job's pass, never the command's."""
+    """A login rejected an hour ago holds the scheduled job's pass, never the command's.
+
+    The hour is wall-clock: the command takes no clock, so a hold would measure its day
+    from now, and a run stamped on a fixed date would be too old ever to be held.
+    """
     harness = _presence_harness(monkeypatch)
     [source] = harness.sources
     rejected = SyncRun(
