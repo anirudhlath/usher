@@ -530,6 +530,18 @@ async def test_a_removal_publishes_in_sorted_order_whatever_order_its_targets_it
     assert [event.title_id for event in fixture.events.published] == [first, second, third]
 
 
+class _JournalingPublisher(FakeEventPublisher):
+    """Records each publish in a journal shared with the case's commit."""
+
+    def __init__(self, journal: list[str]) -> None:
+        super().__init__()
+        self._journal = journal
+
+    async def publish(self, event: ClientEvent) -> None:
+        self._journal.append("publish")
+        await super().publish(event)
+
+
 async def test_retract_confirmed_retracts_commits_once_and_publishes_each_target_in_order(
     fixture: _Fixture,
 ) -> None:
@@ -545,16 +557,10 @@ async def test_retract_confirmed_retracts_commits_once_and_publishes_each_target
     async def _commit() -> None:
         journal.append("commit")
 
-    publish = fixture.events.publish
-
-    async def _publish(event: ClientEvent) -> None:
-        journal.append("publish")
-        await publish(event)
-
-    fixture.events.publish = _publish  # type: ignore[method-assign]
+    events = _JournalingPublisher(journal)
     retracted = await retract_confirmed(
         fixture.media_items,
-        fixture.events,
+        events,
         _commit,
         fixture.source.id,
         ["gone-2", "unmatched", "gone-1"],
@@ -562,16 +568,32 @@ async def test_retract_confirmed_retracts_commits_once_and_publishes_each_target
     )
     assert retracted == 3
     assert journal == ["commit", "publish", "publish"]
-    published = fixture.events.published
-    assert [event.title_id for event in published] == [t1, t2]
-    assert [event.kind for event in published] == [ClientEventKind.TITLE_UPDATED] * 2
-    assert [event.data for event in published] == [{"fields": ["availability"]}] * 2
+    assert [event.title_id for event in events.published] == [t1, t2]
+    assert [event.kind for event in events.published] == [ClientEventKind.TITLE_UPDATED] * 2
+    assert [event.data for event in events.published] == [{"fields": ["availability"]}] * 2
 
 
 async def test_retract_confirmed_writes_and_commits_nothing_when_the_guard_spares_every_row(
     fixture: _Fixture,
 ) -> None:
+    """One row stands on the guard's boundary and one is past it; neither is retracted."""
+    await fixture.given_matched("at-boundary")
+    boundary = await fixture.media_items.get_by_external_id(fixture.source.id, "at-boundary")
+    assert boundary is not None
+    unseen_since = boundary.last_seen_at
     await fixture.given_matched("read-since")
+    await fixture.media_items.mark_seen(
+        fixture.source.id, ["read-since"], seen_at=unseen_since + timedelta(hours=1)
+    )
+    before = {
+        name: await fixture.media_items.get_by_external_id(fixture.source.id, name)
+        for name in ("at-boundary", "read-since")
+    }
+    at, since = before["at-boundary"], before["read-since"]
+    assert at is not None and at.available and at.last_seen_at == unseen_since, "the premise"
+    assert since is not None and since.available and since.last_seen_at > unseen_since, (
+        "the premise"
+    )
     commits: list[None] = []
 
     async def _commit() -> None:
@@ -582,14 +604,15 @@ async def test_retract_confirmed_writes_and_commits_nothing_when_the_guard_spare
         fixture.events,
         _commit,
         fixture.source.id,
-        ["read-since"],
-        unseen_since=T0 - timedelta(hours=1),
+        ["at-boundary", "read-since"],
+        unseen_since=unseen_since,
     )
     assert retracted == 0
     assert commits == []
     assert fixture.events.published == []
-    stored = await fixture.media_items.get_by_external_id(fixture.source.id, "read-since")
-    assert stored is not None and stored.available is True
+    for name in ("at-boundary", "read-since"):
+        stored = await fixture.media_items.get_by_external_id(fixture.source.id, name)
+        assert stored is not None and stored.available is True, name
 
 
 async def test_a_removal_the_source_still_serves_changes_nothing(fixture: _Fixture) -> None:
