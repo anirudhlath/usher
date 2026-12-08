@@ -1297,8 +1297,9 @@ a 429 leaves it alone. A size settled below its ceiling tries the next doubling
 again after 100 more pages. **An `items` line pinned at
 `USHER_SOURCE_PAGE_SIZE_MAX` usually means fetching is still the bottleneck**,
 unless the two settings are equal, which turns the walk's adaptation off and
-holds its line flat. **The line ends shortly after listing stops**, because only a listing page writes the gauge and the SDK clears it
-after each collection.
+holds its line flat. **The line ends shortly after listing stops**, because
+only a listing page writes the gauge and the SDK clears it after each
+collection.
 
 **Returned** 1 frame over adaptive page size's acceptance walk, 2026-10-24
 22:20–22:30 UTC, read at 30 s steps: **1,000** to 22:23:21, **8,000** at
