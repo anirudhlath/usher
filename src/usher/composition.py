@@ -612,10 +612,23 @@ async def close_gap(
     adapter: SourceAdapter,
     *,
     user_id: Callable[[], Awaitable[uuid.UUID]],
+    for_pass: bool = False,
 ) -> None:
-    """PRD 03's reconnect delta: the item lane, then the watch lane."""
+    """PRD 03's reconnect delta: the item lane, then the watch lane.
+
+    `for_pass` says a presence pass is the caller, which only changes the line logged
+    under `USHER_PUSH_GAP_CLOSE=never`.
+    """
     if settings.push_gap_close == "never":
         # Before the unit of work: there is nothing to ask a database.
+        if for_pass:
+            logger.info(
+                "not closing {source}'s gap before its presence pass: "
+                "USHER_PUSH_GAP_CLOSE=never, so what changed since the last delta waits "
+                "for a delta or a full walk",
+                source=source.name,
+            )
+            return
         logger.info(
             "not closing {source}'s push gap: USHER_PUSH_GAP_CLOSE=never, so anything "
             "that changed while the channel was down waits for the next `usher sync`",
@@ -1016,7 +1029,9 @@ def presence_scope(
                     pipeline,
                     settings,
                     events,
-                    close_gap=lambda s, a: close_gap(work, settings, s, a, user_id=user_id),
+                    close_gap=lambda s, a: close_gap(
+                        work, settings, s, a, user_id=user_id, for_pass=True
+                    ),
                 ).run,
             )
 

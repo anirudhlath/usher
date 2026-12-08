@@ -338,16 +338,78 @@ async def test_a_connection_during_a_pass_is_still_asked_for_after_it(
     assert fixture.job.period == ASKED_PERIOD
 
 
-async def test_a_failed_pass_clears_no_ask(fixture: _Fixture) -> None:
+async def test_a_failed_pass_spends_its_ask(fixture: _Fixture) -> None:
     source = fixture.add("A")
     await fixture.record(source, SyncRunKind.FULL, _T - timedelta(days=1))
     fixture.status["A"] = SyncRunStatus.FAILED
     fixture.job.ask(source.id)
+    assert fixture.job.period == ASKED_PERIOD
 
     with pytest.raises(PresencePassFailed):
         await fixture.job.run()
 
     assert fixture.calls == ["A"]
+    assert fixture.job.period == _PERIOD
+
+    async def during(passed: Source) -> None:
+        fixture.clock.now += _MINUTE
+        fixture.job.ask(passed.id)
+
+    fixture.during = during
+    with pytest.raises(PresencePassFailed):
+        await fixture.job.run()
+
+    assert fixture.calls == ["A", "A"]
+    assert fixture.job.period == ASKED_PERIOD, "an ask stored during the failed pass is kept"
+
+
+@pytest.mark.parametrize("how", ["no-credentials", "raises", "no-full-walk"])
+async def test_a_turn_that_reaches_no_pass_spends_its_ask(fixture: _Fixture, how: str) -> None:
+    source = fixture.add("A")
+    if how == "no-credentials":
+        fixture.no_credentials.add("A")
+    elif how == "raises":
+        fixture.raises["A"] = RuntimeError("the pass blew up")
+    else:
+        fixture.status["A"] = None
+    fixture.job.ask(source.id)
+    assert fixture.job.period == ASKED_PERIOD
+
+    with contextlib.suppress(PresencePassFailed):
+        await fixture.job.run()
+
+    assert fixture.calls == ([] if how == "no-credentials" else ["A"])
+    assert fixture.job.period == _PERIOD
+
+
+@pytest.mark.parametrize("how", ["disabled", "removed"])
+async def test_an_ask_for_a_source_no_longer_enabled_is_dropped(
+    fixture: _Fixture, how: str
+) -> None:
+    gone = fixture.add("A")
+    kept = fixture.add("B")
+    await fixture.record(gone, SyncRunKind.FULL, _T - timedelta(days=1))
+    await fixture.record(kept, SyncRunKind.PRESENCE, _T - 2 * ASKED_PERIOD)
+    fixture.job.ask(gone.id)
+    fixture.sources.remove(gone)
+    if how == "disabled":
+        fixture.sources.append(gone.evolve(enabled=False))
+    assert fixture.job.period == ASKED_PERIOD, "the premise: the ask is stored"
+
+    assert await fixture.job.run() is JobOutcome.DECLINED
+
+    assert fixture.calls == [], "B is not due by the job's own period"
+    assert fixture.job.period == _PERIOD
+
+
+async def test_a_held_source_keeps_its_ask(fixture: _Fixture) -> None:
+    source = await _rejected_at_t(fixture)
+    fixture.clock.now = _T + 10 * _MINUTE
+    fixture.job.ask(source.id)
+
+    assert await fixture.job.run() is JobOutcome.DECLINED
+
+    assert fixture.calls == [], "the premise: the source was held"
     assert fixture.job.period == ASKED_PERIOD
 
 
@@ -539,7 +601,7 @@ async def test_a_run_answered_still_running_is_logged_and_counts_as_a_failure(
     assert len(errors) == 1
     assert errors[0].message.startswith("A's turn in the presence job raised")
     assert "running" in errors[0].message
-    assert fixture.job.period == ASKED_PERIOD, "A's ask is still stored"
+    assert fixture.job.period == _PERIOD, "A's turn spent its ask"
 
 
 async def test_nothing_ran_answers_declined(fixture: _Fixture) -> None:

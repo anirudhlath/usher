@@ -394,7 +394,10 @@ def register_sync_age_gauges(read: SyncAgeReader) -> None:
         "usher.sync.age",
         callbacks=[_observe_sync_age],
         unit="s",
-        description="Seconds since a source's newest completed pass or full walk, by kind",
+        description=(
+            "Seconds since the newer of a source's last completed presence pass and full "
+            "walk, or since the source was added when it has neither, by kind"
+        ),
     )
 
 

@@ -220,6 +220,18 @@ def lines() -> Iterator[list[str]]:
     logger.remove(sink)
 
 
+async def test_an_empty_scheduler_names_its_lane_once(lines: list[str]) -> None:
+    scheduler = Scheduler(tick_seconds=60.0, now=_Clock().read, lane="scheduler.sync")
+
+    assert await scheduler.tick() == 0
+    assert await scheduler.tick() == 0
+
+    assert [line for line in lines if "registered jobs" in line] == [
+        "INFO|the scheduler scheduler.sync is running with no registered jobs, so a tick "
+        "does nothing; this is said once per process rather than once per tick\n"
+    ]
+
+
 # -- the due comparison ----------------------------------------------------
 
 

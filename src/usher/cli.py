@@ -392,7 +392,12 @@ async def _presence_pass(
 
     async def closer(gapped: Source, opened: SourceAdapter) -> None:
         await close_gap(
-            lambda: nullcontext(pipeline), settings, gapped, opened, user_id=default_user
+            lambda: nullcontext(pipeline),
+            settings,
+            gapped,
+            opened,
+            user_id=default_user,
+            for_pass=True,
         )
 
     presence = build_presence_pass(

@@ -157,10 +157,10 @@ usher sync-status                       # recent runs, the newest of each kind, 
   server reports items removed, Usher asks it about each one it holds, and
   marks unavailable those it confirms gone, however many there are. A removed
   series matched to a title takes its episodes with it, once the server
-  confirms each gone; an unmatched one's episodes wait for the next full sync. A
-  library refresh also reports removals for files that are still there; those
-  are left alone. A removed season, folder or library is caught by the next
-  full sync instead.
+  confirms each gone; an unmatched one's episodes wait for the next presence
+  pass or full sync. A library refresh also reports removals for files that are
+  still there; those are left alone. A removed season, folder or library is
+  caught by the next presence pass or full sync instead.
 - **You don't have to own the server.** Pointing Usher at a server you don't
   administer is supported. Marking a title played writes to your account on
   that server.

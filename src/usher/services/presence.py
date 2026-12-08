@@ -22,7 +22,7 @@ from usher.services.heartbeat import beating
 from usher.services.ingest import IngestService
 from usher.services.reconcile import RETRACTION_ERROR_CODE
 from usher.services.retraction import confirmed_gone, retract_confirmed
-from usher.services.run_closing import close_cancelled
+from usher.services.run_closing import close_cancelled, close_failed
 
 _meter = metrics.get_meter("usher.sync")
 _repairs = _meter.create_counter(
@@ -107,7 +107,10 @@ class PresencePass:
         `None`, having asked and written nothing, when no full walk of the source has
         completed. Otherwise the run is `COMPLETED`, or `FAILED` with the counts it
         reached. Cancelled, it closes its run with `close_cancelled`, reports the repairs it
-        had committed, and re-raises.
+        had committed, and re-raises. Any other `Exception` it does not record as a
+        failure closes the run `FAILED` as last committed, with the exception's text as
+        its `error` and no `error_code`, reports the committed repairs, and is re-raised
+        unlogged, for the caller to log.
 
         Never raises a `UsherPortError`.
         """
@@ -155,6 +158,17 @@ class PresencePass:
             )
             self._report(source, tally)
             raise
+        except Exception as exc:
+            await close_failed(
+                self._runs,
+                tally.run.id,
+                error=str(exc) or type(exc).__name__,
+                rollback=self._rollback,
+                commit=self._commit,
+                source=source.name,
+            )
+            self._report(source, tally)
+            raise
         self._report(source, tally)
         return done
 
@@ -167,6 +181,8 @@ class PresencePass:
         tally.listed = len(listed)
         tally.run = tally.run.evolve(items_seen=len(listed))
         candidates, pending, retracted_listed, total = await self._compare(source, listed)
+        # `pending` is the listing itself, every available row struck out by the compare.
+        del listed
         if candidates and len(candidates) > total * self._max_retract_fraction:
             raise AvailabilitySweepRefused(
                 would_retract=len(candidates), total=total, ceiling=self._max_retract_fraction
@@ -199,9 +215,12 @@ class PresencePass:
     async def _compare(
         self, source: Source, listed: set[str]
     ) -> tuple[set[str], set[str], set[str], int]:
-        """The candidates, the pending ids, the retracted listed rows, and the rows read."""
+        """The candidates, the pending ids, the retracted listed rows, and the rows read.
+
+        Strikes every available listed row out of `listed` itself, so the pending ids it
+        returns are that same set, and no copy of the listing is ever made.
+        """
         candidates: set[str] = set()
-        pending = set(listed)
         retracted_listed: set[str] = set()
         total = 0
         after: str | None = None
@@ -217,11 +236,11 @@ class PresencePass:
                     if available:
                         candidates.add(external_id)
                 elif available:
-                    pending.discard(external_id)
+                    listed.discard(external_id)
                 else:
                     retracted_listed.add(external_id)
             if len(rows) < self._rows_per_read:
-                return candidates, pending, retracted_listed, total
+                return candidates, listed, retracted_listed, total
             after = rows[-1][0]
 
     async def _read(

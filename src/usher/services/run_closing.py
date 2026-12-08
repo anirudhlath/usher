@@ -1,4 +1,4 @@
-"""Closing a walk's run when the task walking it is cancelled."""
+"""Closing a walk's or a pass's run when its task is cancelled or its work breaks."""
 
 import asyncio
 import uuid
@@ -30,6 +30,33 @@ async def close_cancelled(
     its heartbeat is stale. Never raises an `Exception`; a second cancellation
     still ends it.
     """
+    await close_failed(
+        runs,
+        run_id,
+        error=CANCELLED_ERROR,
+        rollback=rollback,
+        commit=commit,
+        source=source,
+        what="a cancelled sync",
+    )
+
+
+async def close_failed(
+    runs: SyncRunRepository,
+    run_id: uuid.UUID,
+    *,
+    error: str,
+    rollback: Callable[[], Awaitable[None]],
+    commit: Callable[[], Awaitable[None]],
+    source: str,
+    what: str = "a failed sync",
+) -> None:
+    """Close a run `failed` with `error` and no `error_code`, as last committed.
+
+    `close_cancelled`'s rules, which it shares: rolled back first, a run no longer
+    `running` left alone, and a close that fails or outlasts `CLOSE_SECONDS` given up
+    with a WARNING that opens with `what`. Never raises an `Exception`.
+    """
     try:
         async with asyncio.timeout(CLOSE_SECONDS):
             await rollback()
@@ -39,7 +66,7 @@ async def close_cancelled(
             await runs.save(
                 stored.evolve(
                     status=SyncRunStatus.FAILED,
-                    error=CANCELLED_ERROR,
+                    error=error,
                     error_code=None,
                     finished_at=datetime.now(UTC),
                 )
@@ -47,8 +74,9 @@ async def close_cancelled(
             await commit()
     except Exception as exc:
         logger.warning(
-            "a cancelled sync of {source} could not close its run {run_id} ({error}); "
+            "{what} of {source} could not close its run {run_id} ({error}); "
             "it counts as live until its heartbeat is 10 minutes old",
+            what=what,
             source=source,
             run_id=run_id,
             error=str(exc) or type(exc).__name__,

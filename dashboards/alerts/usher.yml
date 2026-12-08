@@ -237,9 +237,10 @@ groups:
             thing to page a human with and the wrong thing to join on
             identity. Panel: "Push connection uptime" on dashboard 3
             (Pipeline, uid usher-pipeline), which plots this series beside
-            usher_source_push_reconnects_total. The presence pass covers
-            the gap while this is firing (PRD 03), so the data is not lost --
-            it is late.
+            usher_source_push_reconnects_total. Where the scheduler runs
+            presence passes, they cover the gap while this is firing (PRD 03),
+            so the data is not lost -- it is late. Not when the source rejected
+            the login: then the passes are held for a day as well.
 
       - alert: Sync stale
         # PRD 10: "`sync.age` above 18 h for 15 min."

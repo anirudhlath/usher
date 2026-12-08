@@ -223,8 +223,8 @@ Push is the fast path, never the only path.
 |---|---|---|
 | **Push** | WebSocket event | Apply it inline when it is small; defer to a delta when it is large. A removal is always applied inline, asking the source a hundred items a request. A `WATCH_STATE_CHANGED` carrying its own payload merges with no request at all; one naming more than `push_max_items_per_event` items with no payload becomes a delta walk |
 | **Reconnect delta** | Socket re-established, or a push event deferred to a delta | Items changed since the last cursor. Bounded by `USHER_PUSH_GAP_MAX_ITEMS`, and **refused outright when there is no cursor** under `USHER_PUSH_GAP_CLOSE`'s `cursored` default |
-| **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; between walks the presence pass finds removals and new rows | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
-| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), and within an hour of a push connection, or `usher sync --kind presence`. Under `USHER_PUSH_GAP_CLOSE=never` a connection asks for nothing, so a pass runs by its period alone | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
+| **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; between walks, where the scheduler runs passes, the presence pass finds removals and new rows | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
+| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), and within an hour of a push connection, wherever the scheduler runs: `USHER_SCHEDULER_ENABLED=true`, which is off by default, or `usher schedule`. Otherwise a pass runs only by hand, with `usher sync --kind presence`. Under `USHER_PUSH_GAP_CLOSE=never` a connection asks for nothing, so a pass runs by its period alone | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
 
 **A triggered sync is a queued job, never a walk run inside the request.** The
 route enqueues `JobKind.SYNC` — the item lane then the watch lane — and its 202
@@ -311,8 +311,8 @@ still there. So the lane asks the source about each removed item it holds
 available, and retracts those the source no longer serves. When one of those
 is a series matched to a title, the lane also asks about the series' available
 episodes, and retracts in the same removal those the source no longer serves;
-an unmatched series' episodes wait for the next full walk. It then
-publishes one `title.updated` for each title or episode it retracted. A
+an unmatched series' episodes wait for the next presence pass or full walk.
+It then publishes one `title.updated` for each title or episode it retracted. A
 confirmed removal is applied at once, whatever its size: there is no
 retraction ceiling and no `push_max_items_per_event` deferral. Items Usher
 does not hold are not asked about, so a removed season, folder or library
@@ -359,6 +359,19 @@ authorise, and the watch write-back writes play state to an account on a server
 the operator does not administer.
 
 **A full walk and the presence pass both retract; only a full walk re-describes.**
+
+**A presence pass compares the source's list of ids with the rows Usher holds.**
+A source with no completed full walk is skipped: the pass asks and writes
+nothing, and the scheduled job answers that it did no work. An available row the
+listing does not name is a candidate; the pass asks the source about each one,
+retracts those it confirms gone, and writes nothing to a candidate the source
+still serves. A row Usher holds retracted that no listing names is never asked
+about. Each pass records a `presence` run, whose heartbeat moves when it starts,
+just before and just after its gap close, and at least once a minute while it
+lists, asks or reads, but not during the gap close: a gap close that outlasts 10
+minutes leaves the run looking abandoned to a second pass started by hand in
+that window. A pass that breaks on an error that is neither the source's nor one
+of its own bounds closes its run `failed` with the error, as last committed.
 
 **A delta walk resumes from the newest completed run of *either* item lane**
 (full or delta). A full walk ignores every cursor. `watch_state` is a third lane

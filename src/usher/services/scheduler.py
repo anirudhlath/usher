@@ -207,8 +207,9 @@ class Scheduler:
                 # state of a deployment that turned the scheduler on before
                 # anything registered a job, and it is legal.
                 logger.info(
-                    "the scheduler is running with no registered jobs, so a tick does "
-                    "nothing; this is said once per process rather than once per tick"
+                    "the scheduler {lane} is running with no registered jobs, so a tick "
+                    "does nothing; this is said once per process rather than once per tick",
+                    lane=self._lane,
                 )
                 self._said_empty = True
             return 0

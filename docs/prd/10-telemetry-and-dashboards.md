@@ -207,6 +207,11 @@ pass or full walk**, or since the source was added when it has neither. It is
 computed when it is read, so it keeps rising if the scheduler's ticks stop.
 `kind` is `presence`.
 
+**`usher.sync.retraction.checks` counts each id asked of a source before a
+retraction**: `path` is `sweep` for a full walk's sweep, `push` for a push
+removal and `presence` for a presence pass, and `outcome` is `gone` or `served`.
+A pass asks about every candidate on every pass, so its `served` count is large.
+
 **The three scheduler rows.** `scheduled_job` is the scheduled job's name,
 which is stable. It is not `job` because Prometheus overwrites a `job`
 attribute with the scrape target's own `job`, so two jobs could not be told

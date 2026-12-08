@@ -407,6 +407,43 @@ async def test_a_rejected_login_records_its_code(fixture: _Fixture) -> None:
     assert done.error_code == "rejected_login"
 
 
+async def test_an_error_that_is_no_port_error_closes_the_run_failed_and_is_raised(
+    meter_reader: InMemoryMetricReader,
+) -> None:
+    fixture = _Fixture()
+    await fixture.walked()
+    await fixture.held("m1", "m2")
+    fixture.served("m1", "m3")
+    error = RuntimeError("the read broke")
+
+    async def breaks(asked: list[str]) -> None:
+        if asked == ["m3"]:
+            raise error
+
+    fixture.adapter.before_answer = breaks
+    with logged() as records, pytest.raises(RuntimeError) as raised:
+        await fixture.presence.run(fixture.source, fixture.adapter)
+
+    assert raised.value is error
+    # The premise: the removal was retracted before the read broke.
+    gone = await fixture.row("m2")
+    assert gone is not None and not gone.available
+    stored = await fixture.runs.latest_run(fixture.source.id, SyncRunKind.PRESENCE)
+    assert stored is not None
+    assert stored.status is SyncRunStatus.FAILED
+    assert stored.error == "the read broke"
+    assert stored.error_code is None
+    assert stored.finished_at is not None
+    runs = await fixture.runs.list_for_source(fixture.source.id)
+    assert [run for run in runs if run.status is SyncRunStatus.RUNNING] == []
+    assert repairs(meter_reader) == {
+        (SOURCE_NAME, "retracted"): 1.0,
+        (SOURCE_NAME, "created"): 0.0,
+        (SOURCE_NAME, "restored"): 0.0,
+    }
+    assert [(level, line) for level, line in records if level not in ("DEBUG", "INFO")] == []
+
+
 async def _eight_with_unlisted(fixture: _Fixture, unlisted: int) -> list[str]:
     """Eight held rows, the last `unlisted` of them gone from the source."""
     ids = [f"m{index}" for index in range(1, 9)]
@@ -508,6 +545,24 @@ async def test_served_candidates_get_no_write(fixture: _Fixture) -> None:
     assert done.status is SyncRunStatus.COMPLETED
     assert await fixture.row("m2") == before
     assert sum(1 for asked in fixture.adapter.confirm_calls if "m2" in asked) == 1
+
+
+async def test_a_gone_row_with_no_title_is_retracted(fixture: _Fixture) -> None:
+    await fixture.walked()
+    await fixture.held("m1")
+    untitled = SourceItem(
+        external_id="m2", name="An unmatched film", kind=SourceItemKind.MOVIE, year=1901
+    )
+    await fixture.ingest.ingest_batch(fixture.source.id, [untitled], observed_at=T0)
+    fixture.served("m1")
+    held = await fixture.row("m2")
+    # The premise: Usher holds the row available and matched to no title.
+    assert held is not None and held.available and held.title_id is None
+    done = await fixture.run()
+    assert done.status is SyncRunStatus.COMPLETED
+    assert done.items_retracted == 1
+    gone = await fixture.row("m2")
+    assert gone is not None and not gone.available
 
 
 async def test_retracted_rows_no_listing_names_are_never_asked_about(fixture: _Fixture) -> None:

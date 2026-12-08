@@ -22,6 +22,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loguru import logger
 
 import usher
 import usher.cli
@@ -2322,6 +2323,48 @@ def test_a_presence_sync_runs_the_pass_once_per_source_with_no_watch_walk_after(
     assert harness.watched == [], "a pass is followed by no watch walk of `_sync`'s own"
     assert [one.closed for one in harness.adapters] == [1, 1]
     assert "cli-a: presence completed" in printed and "cli-b: presence completed" in printed
+
+
+async def test_under_never_the_commands_pass_logs_its_own_gap_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`usher sync --kind presence`'s closer, under `never`, names the pass and not a push gap."""
+    configured(monkeypatch)
+    settings = Settings(push_gap_close="never")
+    source = _source("cli-a")
+    lines: list[str] = []
+
+    class _Pass:
+        def __init__(self, close_gap: Callable[..., Any]) -> None:
+            self._close_gap = close_gap
+
+        async def run(self, passed: Source, adapter: object) -> None:
+            await self._close_gap(passed, adapter)
+
+    def _build_pass(*args: object, close_gap: Callable[..., Any], **kwargs: object) -> _Pass:
+        return _Pass(close_gap)
+
+    class _Pipeline:
+        events = NullEventPublisher()
+
+    monkeypatch.setattr(usher.cli, "build_presence_pass", _build_pass)
+    handler = logger.add(lambda message: lines.append(message.record["message"]), level="DEBUG")
+    try:
+        await usher.cli._presence_pass(
+            _Pipeline(),  # type: ignore[arg-type]
+            settings,
+            source,
+            _ClosingAdapter(),  # type: ignore[arg-type]
+            user_id=new_id(),
+            allow_full_retraction=False,
+        )
+    finally:
+        logger.remove(handler)
+
+    assert lines == [
+        "not closing cli-a's gap before its presence pass: USHER_PUSH_GAP_CLOSE=never, so "
+        "what changed since the last delta waits for a delta or a full walk"
+    ]
 
 
 def test_allow_full_retraction_hands_the_pass_a_fraction_of_one(

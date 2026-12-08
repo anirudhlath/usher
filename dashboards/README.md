@@ -1261,6 +1261,11 @@ unit per walk, so its series is always `NaN`. The episodes line starts at
 sum by (path, outcome) (usher_sync_retraction_checks_total)
 ```
 
+`path` is `sweep` for a full walk's sweep, `push` for a push removal and
+`presence` for a presence pass. **A pass asks about every candidate on every
+pass**, the rows its source no longer lists, which includes the versions the
+listing hides, so its `served` count is large and its lines dominate the panel.
+
 **Returned** 3 frames over each of confirmed retraction's two acceptance walks.
 For the first, 2026-10-14 03:53–05:01 UTC, `sweep`/`gone` read **10,743** and
 `sweep`/`served` **65**, with `push`/`gone` at 1 to 3 beside them. For the
@@ -1485,7 +1490,7 @@ becomes how every later panel escapes the check.
 
 # Alerts — `alerts/usher.yml` and `alerts/grafana/usher.yml`
 
-PRD 10's `## Alerts` table names eight rules. **All eight are here, in two files
+PRD 10's `## Alerts` table names eight alerts. **All eight are here, in two files
 and two engines, as ten rules.** Eight are Prometheus rules in
 `alerts/usher.yml` — **Ingest stalled**, **Jobs parking** and **Push down** from
 D11, **Enrichment SLA missed** and **Provider degraded** from D12, **Disk

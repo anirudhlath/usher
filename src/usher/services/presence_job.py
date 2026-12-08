@@ -61,7 +61,13 @@ class _Turn(Enum):
 
 
 class PresenceJob(ScheduledJob):
-    """Due by the newer of a source's completed pass and its completed full walk."""
+    """Due by the newer of a source's completed pass and its completed full walk.
+
+    A connection's ask shortens the period to `ASKED_PERIOD` and buys its source one
+    turn: the turn spends every ask stored at or before it began, whatever its outcome,
+    unless it found the source held for a rejected login. A cancelled turn spends
+    nothing, and an ask whose source is no longer enabled is dropped.
+    """
 
     name = PRESENCE_JOB_NAME
 
@@ -75,7 +81,7 @@ class PresenceJob(ScheduledJob):
         self._scope = scope
         self._period = period
         self._now = now
-        # Source id -> its latest ask. Cleared only by a completed pass begun at or after it.
+        # Source id -> its latest ask, spent by the source's next turn that is not held.
         self._asks: dict[uuid.UUID, datetime] = {}
         # Source name -> the instant its age counts from. Read from the metric reader's
         # thread, so it is only ever replaced whole, in `_remember`.
@@ -86,7 +92,10 @@ class PresenceJob(ScheduledJob):
         return min(self._period, ASKED_PERIOD) if self._asks else self._period
 
     def ask(self, source_id: uuid.UUID) -> None:
-        """A connection opened: pass over this source within `ASKED_PERIOD` of its last."""
+        """A connection opened: pass over this source within `ASKED_PERIOD` of its last.
+
+        The ask lasts until the source's next turn that is not held, completed or not.
+        """
         self._asks[source_id] = self._now()
 
     async def last_done(self) -> datetime | None:
@@ -110,10 +119,14 @@ class PresenceJob(ScheduledJob):
         or an `Exception` anywhere in the turn, which is also logged. `PresencePassFailed`
         is raised after every due source has had its turn and the age snapshot is
         refreshed. A cancel propagates at once, even when unwinding it raised something
-        else.
+        else. Asks of sources no longer enabled are dropped before the due ones are
+        chosen, and each turn but a held or cancelled one spends its source's ask.
         """
         async with self._scope() as unit:
             lasts = await _lasts(unit)
+        enabled = {source.id for source, _ in lasts}
+        for asked in [one for one in self._asks if one not in enabled]:
+            del self._asks[asked]
         now = self._now()
         period = self.period
         due = [(source, last) for source, last in lasts if last is None or now - last >= period]
@@ -121,12 +134,14 @@ class PresenceJob(ScheduledJob):
         failed: list[str] = []
         passed = False
         for source, _ in due:
+            began = self._now()
             try:
                 turn = await self._turn(source)
             except Exception as exc:
                 # An error raised while a cancel unwinds the turn must not consume the cancel.
                 if (task := asyncio.current_task()) is not None and task.cancelling():
                     raise asyncio.CancelledError from exc
+                self._spend(source.id, began)
                 logger.exception(
                     "{source}'s turn in the presence job raised, and the job carried on: {error}",
                     source=source.name,
@@ -134,6 +149,8 @@ class PresenceJob(ScheduledJob):
                 )
                 failed.append(source.name)
                 continue
+            if turn is not _Turn.HELD:
+                self._spend(source.id, began)
             if turn is _Turn.FAILED:
                 failed.append(source.name)
             elif turn is _Turn.PASSED:
@@ -166,7 +183,6 @@ class PresenceJob(ScheduledJob):
             if adapter is None:
                 return _Turn.FAILED
             try:
-                began = self._now()
                 run = await unit.pass_over(source, adapter)
             finally:
                 await adapter.aclose()
@@ -179,10 +195,13 @@ class PresenceJob(ScheduledJob):
                 f"the presence pass answered a run still {run.status.value}, "
                 "neither completed nor failed"
             )
-        asked = self._asks.get(source.id)
-        if asked is not None and asked <= began:
-            del self._asks[source.id]
         return _Turn.PASSED
+
+    def _spend(self, source_id: uuid.UUID, began: datetime) -> None:
+        """Delete the source's ask if it was stored at or before its turn `began`."""
+        asked = self._asks.get(source_id)
+        if asked is not None and asked <= began:
+            del self._asks[source_id]
 
     async def _held(self, runs: SyncRunRepository, source: Source) -> bool:
         """Whether a rejected login inside the day holds this source, logging the Hold line."""

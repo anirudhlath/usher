@@ -1743,6 +1743,11 @@ _CHANGED_AT = datetime(2026, 1, 2, tzinfo=UTC)
 # Every gap-close line carries this, so a case can count *the* lines rather
 # than every warning the lane happens to emit.
 _GAP_MARKER = "push gap"
+#: The line a pass's gap close logs under `USHER_PUSH_GAP_CLOSE=never`, given the source's name.
+_PASS_NEVER_LINE = (
+    "not closing {}'s gap before its presence pass: USHER_PUSH_GAP_CLOSE=never, so what "
+    "changed since the last delta waits for a delta or a full walk"
+)
 
 
 async def _completed_walk(fakes: _Fakes, source: Source) -> None:
@@ -1900,6 +1905,7 @@ async def test_push_gap_close_never_closes_no_gap_at_all(fakes: _Fakes) -> None:
     assert _stored(fakes.media_items) == [], "`never` still walked"
     assert await _walked(fakes, source) == [SyncRunKind.FULL], "`never` still opened a run"
     assert _GAP_MARKER in sink.getvalue(), sink.getvalue()
+    assert _PASS_NEVER_LINE.format("A") not in sink.getvalue(), sink.getvalue()
 
 
 async def _drain_lane(supervisor: LaneSupervisor, sink: io.StringIO, fakes: _Fakes) -> None:
@@ -3056,3 +3062,30 @@ async def test_a_pass_publishes_to_the_lanes_bus(fakes: _Fakes, scheduler_gauges
     latest = await fakes.runs.latest_run(source.id, SyncRunKind.PRESENCE)
     assert latest is not None and latest.status is SyncRunStatus.COMPLETED
     assert latest.items_matched == 1
+
+
+async def test_under_never_a_pass_logs_its_own_line_and_not_the_lanes(
+    fakes: _Fakes, scheduler_gauges: None
+) -> None:
+    source = _source("A")
+    await _seed(fakes, source)
+    await _completed_walk(fakes, source)
+    sink = io.StringIO()
+    supervisor = _supervisor(
+        fakes,
+        push_enabled=False,
+        worker_enabled=False,
+        scheduler_enabled=True,
+        push_gap_close="never",
+    )
+    line = _PASS_NEVER_LINE.format("A")
+    logger.remove()
+    try:
+        logger.add(sink, level="INFO", format="{level.name}|{message}")
+        await supervisor.start()
+        await _drain(lambda: "A's presence pass:" in sink.getvalue(), note=sink.getvalue)
+    finally:
+        logger.remove()
+        await supervisor.stop()
+    assert sink.getvalue().splitlines().count(f"INFO|{line}") == 1, sink.getvalue()
+    assert _GAP_MARKER not in sink.getvalue(), sink.getvalue()
