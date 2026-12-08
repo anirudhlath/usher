@@ -114,7 +114,8 @@ Register a source through the admin API (see the
 usher sync                              # every enabled source, full walk
 usher sync --source "Living Room"       # one source, by name
 usher sync --kind delta                 # only what changed since the last completed walk
-usher sync-status                       # recent walks and their plans, queue depth, parked jobs
+usher sync --kind presence              # repair what differs from the server's list of ids
+usher sync-status                       # recent runs, the newest of each kind, queue, parked jobs
 ```
 
 - **A new source needs one `usher sync`.** Once the server is running, it keeps
@@ -126,7 +127,12 @@ usher sync-status                       # recent walks and their plans, queue de
   to match an item first. When it can, a walk of a whole library stores what
   your account is watching first and runs the watch-state walk straight after,
   so your own shelves fill long before the rest of the library has been read.
-- **`usher sync` exits non-zero if any walk failed or was refused**, after it
+- **`usher sync --kind presence` passes over each source** rather than walking
+  it: it lists every id the server serves, marks unavailable what the server
+  confirms gone, and reads what Usher does not hold. It needs a completed full
+  walk of the source first, and no watch-state walk follows it.
+- **`usher sync` exits non-zero if any walk or presence pass failed, a walk was
+  refused, or a pass was skipped for want of a completed full walk**, after it
   has tried every source, so cron can notice. Of a source's watch-state walks,
   only the one after the item walk counts, since it reads back over what an
   earlier one would have read. A walk of a whole library is refused while
@@ -142,7 +148,8 @@ usher sync-status                       # recent walks and their plans, queue de
 - **The retraction guard** refuses a walk that left more than
   `USHER_SYNC_MAX_RETRACT_FRACTION` (25%) of a source's items unlisted, and
   changes nothing. If you really did remove that much, run the walk with
-  `--allow-full-retraction`. A walk marks an item unavailable only once the
+  `--allow-full-retraction`. A presence pass has the same guard, and takes the
+  same flag as `usher sync --kind presence --allow-full-retraction`. A walk marks an item unavailable only once the
   server confirms it is gone. An item the server still serves but did not
   list, such as a film's second version, stays available.
 - **Removed films, series and episodes reach Usher as they happen.** When the

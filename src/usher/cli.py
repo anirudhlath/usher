@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,8 +32,10 @@ from usher.composition import (
     build_curation_service,
     build_derive_service,
     build_pipeline,
+    build_presence_pass,
     build_scheduler,
     build_worker,
+    close_gap,
     embedder,
     llm_client,
     metadata_provider,
@@ -111,7 +113,7 @@ PHASES = tuple(phase.value for phase in BootstrapPhase)
 # the item walk, so offering it as an *alternative* would let an operator ask
 # for a run that walks `list_items` and labels itself a lane the sweep then
 # declines to act on.
-SYNC_KINDS = ("full", "delta")
+SYNC_KINDS = ("full", "delta", "presence")
 # How long `work` waits after a pass that claimed nothing. Not a setting: it
 # is the polling floor of a lane that already has push (M5) as its real
 # answer, and a knob would invite tuning a number that is about to stop
@@ -307,7 +309,10 @@ async def _session_for(settings: Settings) -> AsyncIterator[AsyncSession]:
 async def _sync(
     settings: Settings, *, source_name: str | None, kind: str, allow_full_retraction: bool
 ) -> None:
-    """Walk each selected source: items, then watch state, which also runs once a seed lands."""
+    """Walk each selected source: items, then watch state, which also runs once a seed lands.
+
+    `presence` passes over each source instead, and no watch walk follows the pass.
+    """
     async with _session_for(settings) as session:
         pipeline = build_pipeline(
             session, settings, max_retract_fraction=1.0 if allow_full_retraction else None
@@ -320,6 +325,7 @@ async def _sync(
         await session.commit()
         failed: list[SyncRun] = []
         refused: list[str] = []
+        skipped: list[str] = []
         for source in sources:
             adapter = await _open_adapter(pipeline, source)
             if adapter is None:
@@ -329,17 +335,28 @@ async def _sync(
                 # already documents: one adapter is one connection pool, and
                 # a walk that raises would otherwise leak it for the rest of
                 # the process.
+                if kind == SyncRunKind.PRESENCE.value:
+                    passed = await _presence_pass(
+                        pipeline,
+                        settings,
+                        source,
+                        adapter,
+                        user_id=user_id,
+                        allow_full_retraction=allow_full_retraction,
+                    )
+                    if passed is None:
+                        skipped.append(source.name)
+                        continue
+                    print(_run_line(source, passed))
+                    if passed.status is SyncRunStatus.FAILED:
+                        failed.append(passed)
+                    continue
                 mark = len(failed)
                 hook = _watch_lane(pipeline.watch, source, adapter, user_id, failed)
                 run = await pipeline.reconcile.reconcile(
                     source, SyncRunKind(kind), adapter, after_seed=hook
                 )
-                print(
-                    f"{source.name}: {run.kind.value} {run.status.value} "
-                    f"seen={run.items_seen} matched={run.items_matched} "
-                    f"unmatched={run.items_unmatched} retracted={run.items_retracted}"
-                    + (f" error={run.error}" if run.error else "")
-                )
+                print(_run_line(source, run))
                 watch = await pipeline.watch.sync(
                     source, adapter, user_id=user_id, since_at_most=run.started_at
                 )
@@ -354,21 +371,55 @@ async def _sync(
                 refused.append(source.name)
             finally:
                 await adapter.aclose()
-        if failed or refused:
-            raise SystemExit(_sync_failed(failed, refused))
+        if failed or refused or skipped:
+            raise SystemExit(_sync_failed(failed, refused, skipped))
 
 
-def _sync_failed(runs: Sequence[SyncRun], refused: Sequence[str] = ()) -> str:
-    """The exit line for a sync in which a run recorded `FAILED` or a walk was refused.
+async def _presence_pass(
+    pipeline: Pipeline,
+    settings: Settings,
+    source: Source,
+    adapter: SourceAdapter,
+    *,
+    user_id: uuid.UUID,
+    allow_full_retraction: bool,
+) -> SyncRun | None:
+    """One presence pass over `source`, its gap closed on the command's own session."""
+
+    async def default_user() -> uuid.UUID:
+        return user_id
+
+    async def closer(gapped: Source, opened: SourceAdapter) -> None:
+        await close_gap(
+            lambda: nullcontext(pipeline), settings, gapped, opened, user_id=default_user
+        )
+
+    presence = build_presence_pass(
+        pipeline,
+        settings,
+        pipeline.events,
+        close_gap=closer,
+        max_retract_fraction=1.0 if allow_full_retraction else None,
+    )
+    return await presence.run(source, adapter)
+
+
+def _sync_failed(
+    runs: Sequence[SyncRun], refused: Sequence[str] = (), skipped: Sequence[str] = ()
+) -> str:
+    """The exit line for a sync in which a run failed, a walk was refused or a pass skipped.
 
     The per-run detail is already on stdout above -- including each `error`,
     which for a sweep refusal is the two numbers and the ceiling. This says
     *which* lanes failed and stops the command claiming success, rather than
     repeating what was printed a line earlier. A walk is refused when another
-    process's walk of that source and kind is still alive.
+    process's walk of that source and kind is still alive, and a pass is skipped
+    when no full walk of its source has completed.
 
-    **`--allow-full-retraction` is named only when a sweep refusal is among
-    them**, and that is the whole reason `RETRACTION_ERROR_CODE` exists. It is
+    **`--allow-full-retraction` is named only when a retraction refusal is among
+    them**, and that is the whole reason `RETRACTION_ERROR_CODE` exists. A
+    presence pass's refusal names `usher sync --kind presence`, and a walk's
+    sweep names the whole-library walk. It is
     the one failure here an operator has a command for; a read timeout is not,
     and an escape hatch offered for every failure is one people learn to paste
     without reading. `error_code` is what is matched rather than the refusal's
@@ -386,12 +437,33 @@ def _sync_failed(runs: Sequence[SyncRun], refused: Sequence[str] = ()) -> str:
             f"refused for {', '.join(refused)}: a whole-library walk of each counts as live; "
             "the lines above say how soon a stopped one can be resumed"
         )
-    if any(one.error_code == RETRACTION_ERROR_CODE for one in runs):
+    if skipped:
+        lines.append(
+            f"skipped {', '.join(skipped)}: a presence pass needs a completed full walk; "
+            "run `usher sync` first"
+        )
+    refusals = {one.kind for one in runs if one.error_code == RETRACTION_ERROR_CODE}
+    if refusals - {SyncRunKind.PRESENCE}:
         lines.append(
             "the availability sweep refused: if the removal was intended, "
             "re-run with `usher sync --allow-full-retraction`"
         )
+    if SyncRunKind.PRESENCE in refusals:
+        lines.append(
+            "a presence pass refused: if the removals were intended, "
+            "re-run with `usher sync --kind presence --allow-full-retraction`"
+        )
     return "\n".join(lines)
+
+
+def _run_line(source: Source, run: SyncRun) -> str:
+    """One item walk or presence pass, as `usher sync` prints it."""
+    return (
+        f"{source.name}: {run.kind.value} {run.status.value} "
+        f"seen={run.items_seen} matched={run.items_matched} "
+        f"unmatched={run.items_unmatched} retracted={run.items_retracted}"
+        + (f" error={run.error}" if run.error else "")
+    )
 
 
 def _watch_line(source: Source, watch: SyncRun) -> str:
@@ -435,7 +507,7 @@ def _plan_line(walk: WalkProgress) -> str:
 
 
 async def _sync_status(settings: Settings) -> None:
-    """Every source's recent runs and live walk, their plans, queue depth and parked count.
+    """Every source's recent runs, live walk and each kind's newest, their plans, the queue.
 
     Must work against an empty database: a command an operator can only run
     *after* a successful sync is no use for diagnosing why the sync did not
@@ -455,6 +527,11 @@ async def _sync_status(settings: Settings) -> None:
             live = await pipeline.runs.live_walk(source.id, datetime.now(UTC))
             if live is not None and live.id not in {run.id for run in runs}:
                 runs.append(live)
+            # So can a kind's newest run, so each kind's is listed after them too.
+            for run_kind in SyncRunKind:
+                newest = await pipeline.runs.latest_run(source.id, run_kind)
+                if newest is not None and newest.id not in {run.id for run in runs}:
+                    runs.append(newest)
             for run in runs:
                 report.append(
                     f"{source.name:<24} {run.kind.value:<12} {run.status.value:<10} "

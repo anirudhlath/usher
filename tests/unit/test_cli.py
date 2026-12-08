@@ -16,7 +16,7 @@ import uuid
 import zipfile
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,10 +28,13 @@ import usher.cli
 from tests.fakes.bulk_catalog_repository import FakeBulkCatalogRepository
 from tests.fakes.genome_repository import FakeGenomeRepository
 from tests.fakes.import_run_repository import FakeImportRunRepository
+from tests.fakes.job_queue import FakeJobQueue
 from tests.fakes.llm_client import FakeLLMClient
 from tests.fakes.media_item_repository import FakeMediaItemRepository
+from tests.fakes.source_repository import FakeSourceRepository
+from tests.fakes.sync_run_repository import FakeSyncRunRepository
 from tests.fakes.title_repository import FakeTitleRepository
-from tests.unit.commands import configured, dispatched
+from tests.unit.commands import configured, dispatched, merged
 from usher.adapters.bulk.imdb import parse_akas_row
 from usher.adapters.bulk.movielens import MovieLensGenomeDataset
 from usher.cli import (
@@ -65,10 +68,11 @@ from usher.config import Settings
 from usher.db.repositories.bulk import PostgresBulkCatalogRepository
 from usher.db.repositories.import_run import PostgresImportRunRepository
 from usher.domain.bootstrap import BootstrapPhase, ImportRun, ImportRunStatus
-from usher.domain.enums import EnrichmentState, TitleKind
+from usher.domain.enums import EnrichmentState, SourceKind, TitleKind
 from usher.domain.ids import new_id
 from usher.domain.search import SearchResult
-from usher.domain.sync import WalkProgress, WalkStage
+from usher.domain.source import Source
+from usher.domain.sync import SyncRun, SyncRunKind, SyncRunStatus, WalkProgress, WalkStage
 from usher.domain.title import Title
 from usher.ports.bulk import GENOME_TAG_COUNT, ImdbTitle
 from usher.ports.events import NullEventPublisher
@@ -83,6 +87,8 @@ from usher.services.bootstrap import (
     bootstrap_report,
     vocabulary_verdict,
 )
+from usher.services.presence import REJECTED_LOGIN_ERROR_CODE
+from usher.services.reconcile import RETRACTION_ERROR_CODE
 from usher.services.search import SearchAnswer
 
 
@@ -2175,3 +2181,268 @@ def test_the_exit_line_names_each_source_whose_walk_was_refused() -> None:
 def test_a_plan_that_knew_no_counts_prints_its_expectation_as_unknown() -> None:
     line = _plan_line(WalkProgress(stage=WalkStage.SEED, units_done=0, units_total=1))
     assert line.split() == ["plan:", "stage=seed", "units=0/1", "expected=unknown"]
+
+
+# -- `usher sync --kind presence` ------------------------------------------------
+# These stand in for `build_presence_pass`: the pass is Task 3's and has its own cases,
+# and what is under test here is what `_sync` hands it and does with its answer.
+
+
+def test_sync_takes_presence_as_a_kind() -> None:
+    assert parse_args(["sync", "--kind", "presence"]).kind == "presence"
+    with pytest.raises(SystemExit):
+        parse_args(["sync", "--kind", "watch_state"])
+
+
+def _source(name: str) -> Source:
+    return Source(
+        kind=SourceKind.EMBY,
+        name=name,
+        base_url="https://emby.invalid",
+        credentials_ref=f"ref-{name}",
+        device_id=f"device-{name}",
+    )
+
+
+class _ClosingAdapter:
+    def __init__(self) -> None:
+        self.closed = 0
+
+    async def aclose(self) -> None:
+        self.closed += 1
+
+
+@dataclasses.dataclass
+class _PresenceHarness:
+    """What `usher sync --kind presence` runs against, with the pass stood in for."""
+
+    sources: list[Source]
+    runs: FakeSyncRunRepository
+    #: Each source's answer from `run`, by name; absent means a completed run.
+    answers: dict[str, SyncRun | None]
+    passed: list[str] = dataclasses.field(default_factory=list)
+    fractions: list[float | None] = dataclasses.field(default_factory=list)
+    watched: list[str] = dataclasses.field(default_factory=list)
+    adapters: list[_ClosingAdapter] = dataclasses.field(default_factory=list)
+
+
+def _presence_harness(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    names: tuple[str, ...] = ("cli-a",),
+    answers: dict[str, SyncRun | None] | None = None,
+) -> _PresenceHarness:
+    configured(monkeypatch)
+    harness = _PresenceHarness(
+        sources=[_source(name) for name in names],
+        runs=FakeSyncRunRepository(),
+        answers=answers or {},
+    )
+    harness.adapters = [_ClosingAdapter() for _ in harness.sources]
+
+    class _Watch:
+        async def sync(self, source: Source, adapter: object, **kwargs: object) -> SyncRun:
+            harness.watched.append(source.name)
+            return SyncRun(
+                source_id=source.id, kind=SyncRunKind.WATCH_STATE, status=SyncRunStatus.COMPLETED
+            )
+
+    class _Reconcile:
+        async def reconcile(self, *args: object, **kwargs: object) -> SyncRun:
+            raise AssertionError("a presence pass is not a walk")
+
+    class _Pipeline:
+        runs = harness.runs
+        watch = _Watch()
+        reconcile = _Reconcile()
+        events = NullEventPublisher()
+
+    class _Pass:
+        async def run(self, source: Source, adapter: object) -> SyncRun | None:
+            harness.passed.append(source.name)
+            if source.name in harness.answers:
+                return harness.answers[source.name]
+            return SyncRun(
+                source_id=source.id, kind=SyncRunKind.PRESENCE, status=SyncRunStatus.COMPLETED
+            )
+
+    def _build_pass(
+        pipeline: object,
+        settings: Settings,
+        events: object,
+        *,
+        close_gap: object,
+        max_retract_fraction: float | None = None,
+    ) -> _Pass:
+        harness.fractions.append(max_retract_fraction)
+        return _Pass()
+
+    @contextlib.asynccontextmanager
+    async def _session(_: Settings) -> AsyncIterator[_ResolveSession]:
+        yield _ResolveSession()
+
+    async def _selected(*args: object, **kwargs: object) -> list[Source]:
+        return harness.sources
+
+    async def _user(*args: object, **kwargs: object) -> uuid.UUID:
+        return new_id()
+
+    async def _open(_pipeline: object, source: Source) -> _ClosingAdapter:
+        return harness.adapters[harness.sources.index(source)]
+
+    monkeypatch.setattr(usher.cli, "_session_for", _session)
+    monkeypatch.setattr(usher.cli, "build_pipeline", lambda *a, **k: _Pipeline())
+    monkeypatch.setattr(usher.cli, "build_presence_pass", _build_pass)
+    monkeypatch.setattr(usher.cli, "selected_sources", _selected)
+    monkeypatch.setattr(usher.cli, "ensure_default_user", _user)
+    monkeypatch.setattr(usher.cli, "_open_adapter", _open)
+    return harness
+
+
+def test_a_presence_sync_runs_the_pass_once_per_source_with_no_watch_walk_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each enabled source is passed over once, and `_sync` walks no watch state after.
+
+    The fraction handed over is `None`, which the builder reads as the configured
+    ceiling (0.25 by default); the builder's own case pins that reading.
+    """
+    harness = _presence_harness(monkeypatch, names=("cli-a", "cli-b"))
+
+    code, printed = merged(["sync", "--kind", "presence"])
+
+    assert code == 0, printed
+    assert harness.passed == ["cli-a", "cli-b"]
+    assert harness.fractions == [None, None]
+    assert harness.watched == [], "a pass is followed by no watch walk of `_sync`'s own"
+    assert [one.closed for one in harness.adapters] == [1, 1]
+    assert "cli-a: presence completed" in printed and "cli-b: presence completed" in printed
+
+
+def test_allow_full_retraction_hands_the_pass_a_fraction_of_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _presence_harness(monkeypatch)
+
+    code, printed = merged(["sync", "--kind", "presence", "--allow-full-retraction"])
+
+    assert code == 0, printed
+    assert harness.fractions == [1.0]
+
+
+def test_a_failed_presence_pass_exits_non_zero_and_names_the_flag_on_a_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A presence refusal names the presence command, never the whole-library walk's."""
+    source = _source("cli-a")
+    refused = SyncRun(
+        source_id=source.id,
+        kind=SyncRunKind.PRESENCE,
+        status=SyncRunStatus.FAILED,
+        error="refusing to mark 60 of 180 items unavailable in one run",
+        error_code=RETRACTION_ERROR_CODE,
+    )
+    harness = _presence_harness(monkeypatch, answers={"cli-a": refused})
+    harness.sources = [source]
+
+    with pytest.raises(SystemExit) as exit_info:
+        usher.cli.main(["sync", "--kind", "presence"])
+
+    message = str(exit_info.value.code)
+    assert exit_info.value.code != 0
+    assert "`usher sync --kind presence --allow-full-retraction`" in message
+    assert "usher sync --allow-full-retraction" not in message, (
+        "the sweep's line sends an operator to a whole-library walk"
+    )
+
+
+def test_a_skipped_presence_pass_exits_non_zero_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _presence_harness(monkeypatch, answers={"cli-a": None})
+
+    code, printed = merged(["sync", "--kind", "presence"])
+
+    assert code not in (0, None)
+    assert (
+        "skipped cli-a: a presence pass needs a completed full walk; run `usher sync` first"
+        in printed.splitlines()
+    )
+
+
+def test_a_presence_sync_by_hand_ignores_the_days_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A login rejected an hour ago holds the scheduled job's pass, never the command's."""
+    harness = _presence_harness(monkeypatch)
+    [source] = harness.sources
+    rejected = SyncRun(
+        source_id=source.id,
+        kind=SyncRunKind.PRESENCE,
+        status=SyncRunStatus.FAILED,
+        error="the source rejected the stored login",
+        error_code=REJECTED_LOGIN_ERROR_CODE,
+        started_at=datetime.now(UTC) - timedelta(hours=1),
+    )
+    asyncio.run(harness.runs.add(rejected))
+    assert asyncio.run(harness.runs.latest_run(source.id, SyncRunKind.PRESENCE)) == rejected, (
+        "the premise: the source's newest pass is a rejected login inside the day"
+    )
+
+    code, printed = merged(["sync", "--kind", "presence"])
+
+    assert code == 0, printed
+    assert harness.passed == ["cli-a"]
+
+
+def test_sync_status_lists_the_newest_run_of_each_kind_beyond_the_five(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Six passes push the newest full walk out of the five; it is listed after them."""
+    configured(monkeypatch)
+    source = _source("cli-status")
+    sources = FakeSourceRepository()
+    runs = FakeSyncRunRepository()
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+    walk = SyncRun(
+        source_id=source.id,
+        kind=SyncRunKind.FULL,
+        status=SyncRunStatus.COMPLETED,
+        started_at=t0,
+    )
+    passes = [
+        SyncRun(
+            source_id=source.id,
+            kind=SyncRunKind.PRESENCE,
+            status=SyncRunStatus.COMPLETED,
+            started_at=t0 + timedelta(hours=1 + index),
+        )
+        for index in range(6)
+    ]
+
+    async def _arrange() -> list[SyncRun]:
+        await sources.add(source)
+        for one in (walk, *passes):
+            await runs.add(one)
+        return await runs.list_for_source(source.id, limit=5)
+
+    assert walk.id not in {one.id for one in asyncio.run(_arrange())}, (
+        "the premise: the full walk is not among the five newest"
+    )
+
+    class _Pipeline:
+        def __init__(self) -> None:
+            self.sources = sources
+            self.runs = runs
+            self.queue = FakeJobQueue()
+
+    @contextlib.asynccontextmanager
+    async def _session(_: Settings) -> AsyncIterator[_ResolveSession]:
+        yield _ResolveSession()
+
+    monkeypatch.setattr(usher.cli, "_session_for", _session)
+    monkeypatch.setattr(usher.cli, "build_pipeline", lambda *a, **k: _Pipeline())
+
+    code, printed = merged(["sync-status"])
+
+    assert code == 0, printed
+    listed = [line.split()[1] for line in printed.splitlines() if line.startswith("cli-status")]
+    assert listed == ["presence"] * 5 + ["full"]

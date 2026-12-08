@@ -1008,6 +1008,76 @@ async def test_usher_sync_runs_the_watch_lane_as_soon_as_the_seed_has_committed(
     assert [run.cursor_at for run in watches] == [None, walk.started_at]
 
 
+async def test_a_presence_sync_retracts_what_is_gone_and_reads_what_is_missing(
+    cli_settings: Settings,
+    clean_slate: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A full walk, then one item leaves the source and one joins it, then a pass.
+
+    The joining item changed before the walk began, so the gap close's delta does not
+    list it and only the pass's read can store it. One of five gone is under the ceiling.
+    """
+    source = Source(
+        kind=SourceKind.EMBY,
+        name="cli-presence",
+        base_url="https://emby.invalid",
+        credentials_ref=f"ref-{new_id()}",
+        device_id=str(new_id()),
+    )
+    async with _session_for(cli_settings) as session:
+        await PostgresSourceRepository(session).add(source)
+        await session.commit()
+    changed_at = datetime(2026, 7, 1, tzinfo=UTC)
+
+    def _serving(*indices: int) -> FakeSourceAdapter:
+        adapter = FakeSourceAdapter(source)
+        for index in indices:
+            item = SourceItem(
+                external_id=f"p{index}",
+                name=f"cli-presence {index}",
+                kind=SourceItemKind.MOVIE,
+                year=2021,
+                provider_ids={"tmdb": str(9_800_000 + index)},
+            )
+            adapter.seed(item, changed_at)
+        return adapter
+
+    # One adapter per command, as `_open_adapter` opens one and `_sync` closes it.
+    adapters = [_serving(0, 1, 2, 3, 4), _serving(1, 2, 3, 4, 5)]
+
+    async def _opened(pipeline: object, chosen: Source) -> FakeSourceAdapter:
+        return adapters.pop(0)
+
+    monkeypatch.setattr("usher.cli._open_adapter", _opened)
+    await _sync(cli_settings, source_name="cli-presence", kind="full", allow_full_retraction=False)
+    async with _session_for(cli_settings) as session:
+        items = build_pipeline(session, cli_settings).media_items
+        leaving = await items.get_by_external_id(source.id, "p0")
+        assert leaving is not None and leaving.available, "the premise: p0 is held available"
+        assert await items.get_by_external_id(source.id, "p5") is None, "the premise: p5 has no row"
+    capsys.readouterr()
+
+    await _sync(
+        cli_settings, source_name="cli-presence", kind="presence", allow_full_retraction=False
+    )
+
+    async with _session_for(cli_settings) as session:
+        items = build_pipeline(session, cli_settings).media_items
+        left = await items.get_by_external_id(source.id, "p0")
+        joined = await items.get_by_external_id(source.id, "p5")
+    assert left is not None and not left.available
+    assert joined is not None and joined.available
+    lines = [
+        line.split(" ")
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("cli-presence: presence ")
+    ]
+    assert len(lines) == 1
+    assert lines[0][2] == "completed" and "retracted=1" in lines[0]
+
+
 async def test_push_probe_reports_nothing_to_probe_before_it_opens_anything(
     cli_settings: Settings, clean_slate: None, capsys: pytest.CaptureFixture[str]
 ) -> None:

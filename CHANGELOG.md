@@ -10,6 +10,11 @@ Versioning is `0.x` while the wire contract may still move —
 
 ### Added
 
+- **`usher sync --kind presence` passes over each source.** It lists every id
+  the server serves, marks unavailable what the server confirms gone, and reads
+  what Usher does not hold. It needs a completed full walk, exits non-zero when
+  a pass fails or is skipped, and takes `--allow-full-retraction`.
+  `usher sync-status` now also lists the newest run of every kind.
 - A `seed_row` job builds one title's Because You Watched row. Reading the
   similar titles of an enriched title whose row is due queues it when
   `USHER_LLM_ENABLED=true`, and the title page waits for it for up to a minute.
