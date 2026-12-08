@@ -1,5 +1,6 @@
 """PRD 03's presence job, `sync.presence`: a presence pass over each enabled source that is due."""
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -105,8 +106,11 @@ class PresenceJob(ScheduledJob):
     async def run(self) -> JobOutcome:
         """Pass over every due source, oldest first, each in its own scope.
 
-        A failed turn is collected, and `PresencePassFailed` is raised after every due
-        source has had its turn and the age snapshot is refreshed.
+        A failed turn is collected: a `FAILED` run, a source with no stored credentials,
+        or an `Exception` anywhere in the turn, which is also logged. `PresencePassFailed`
+        is raised after every due source has had its turn and the age snapshot is
+        refreshed. A cancel propagates at once, even when unwinding it raised something
+        else.
         """
         async with self._scope() as unit:
             lasts = await _lasts(unit)
@@ -120,10 +124,13 @@ class PresenceJob(ScheduledJob):
             try:
                 turn = await self._turn(source)
             except Exception as exc:
+                # An error raised while a cancel unwinds the turn must not consume the cancel.
+                if (task := asyncio.current_task()) is not None and task.cancelling():
+                    raise asyncio.CancelledError from exc
                 logger.exception(
                     "{source}'s turn in the presence job raised, and the job carried on: {error}",
                     source=source.name,
-                    error=str(exc),
+                    error=str(exc) or type(exc).__name__,
                 )
                 failed.append(source.name)
                 continue
@@ -143,8 +150,16 @@ class PresenceJob(ScheduledJob):
         now = self._now()
         return {(name, _KIND): (now - at).total_seconds() for name, at in since.items()}
 
-    async def _turn(self, source: Source) -> _Turn:
+    async def _turn(self, chosen: Source) -> _Turn:
+        """One source's turn, in its own scope, over the source's row as it reads now.
+
+        A source gone or disabled since the job chose it is skipped. A run answered in a
+        status neither `COMPLETED` nor `FAILED` raises, so `run()` logs it as a failure.
+        """
         async with self._scope() as unit:
+            source = next((one for one in await unit.sources() if one.id == chosen.id), None)
+            if source is None or not source.enabled:
+                return _Turn.SKIPPED
             if await self._held(unit.runs, source):
                 return _Turn.HELD
             adapter = await unit.open_adapter(source)
@@ -157,8 +172,13 @@ class PresenceJob(ScheduledJob):
                 await adapter.aclose()
         if run is None:
             return _Turn.SKIPPED
-        if run.status is not SyncRunStatus.COMPLETED:
+        if run.status is SyncRunStatus.FAILED:
             return _Turn.FAILED
+        if run.status is not SyncRunStatus.COMPLETED:
+            raise RuntimeError(
+                f"the presence pass answered a run still {run.status.value}, "
+                "neither completed nor failed"
+            )
         asked = self._asks.get(source.id)
         if asked is not None and asked <= began:
             del self._asks[source.id]

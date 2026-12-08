@@ -45,15 +45,18 @@ class _Clock:
 
 
 class _Adapter(FakeSourceAdapter):
-    """Counts its own closes."""
+    """Counts its own closes, and raises from one when told to."""
 
-    def __init__(self, source: Source) -> None:
+    def __init__(self, source: Source, *, close_raises: Exception | None = None) -> None:
         super().__init__(source)
         self.closes = 0
+        self.close_raises = close_raises
 
     async def aclose(self) -> None:
         self.closes += 1
         await super().aclose()
+        if self.close_raises is not None:
+            raise self.close_raises
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +112,9 @@ class _Fixture:
         self.blocks: dict[str, asyncio.Event] = {}
         self.entered = asyncio.Event()
         self.during: Callable[[Source], Awaitable[None]] | None = None
+        self.close_raises: dict[str, Exception] = {}
+        # Raised by the next scope to exit, once.
+        self.exit_raises: Exception | None = None
         self.job = self.new_job()
 
     def new_job(self, period: timedelta = _PERIOD) -> PresenceJob:
@@ -148,12 +154,17 @@ class _Fixture:
 
     @asynccontextmanager
     async def _open(self) -> AsyncIterator[PresenceUnit]:
-        yield PresenceUnit(
-            sources=self._list,
-            runs=self.runs,
-            open_adapter=self._open_adapter,
-            pass_over=self._pass_over,
-        )
+        try:
+            yield PresenceUnit(
+                sources=self._list,
+                runs=self.runs,
+                open_adapter=self._open_adapter,
+                pass_over=self._pass_over,
+            )
+        finally:
+            raised, self.exit_raises = self.exit_raises, None
+            if raised is not None:
+                raise raised
 
     async def _list(self) -> list[Source]:
         return list(self.sources)
@@ -163,7 +174,7 @@ class _Fixture:
             raise self.open_raises[source.name]
         if source.name in self.no_credentials:
             return None
-        adapter = _Adapter(source)
+        adapter = _Adapter(source, close_raises=self.close_raises.get(source.name))
         self.adapters.setdefault(source.name, []).append(adapter)
         return adapter
 
@@ -370,19 +381,26 @@ async def test_a_failure_does_not_stop_the_other_sources_and_the_job_raises_nami
     assert str(raised.value) == "the presence pass failed for: A"
 
 
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        pytest.param(RuntimeError("the pass blew up"), "the pass blew up", id="with-text"),
+        pytest.param(TimeoutError(), "TimeoutError", id="no-text"),
+    ],
+)
 async def test_an_exception_escaping_one_pass_is_logged_and_the_next_still_runs(
-    fixture: _Fixture,
+    fixture: _Fixture, error: Exception, said: str
 ) -> None:
     fixture.add("A")
     fixture.add("B")
-    fixture.raises["A"] = RuntimeError("the pass blew up")
+    fixture.raises["A"] = error
 
     with logged() as records, pytest.raises(PresencePassFailed) as raised:
         await fixture.job.run()
 
     assert fixture.calls == ["A", "B"]
     assert str(raised.value) == "the presence pass failed for: A"
-    line = "A's turn in the presence job raised, and the job carried on: the pass blew up"
+    line = f"A's turn in the presence job raised, and the job carried on: {said}"
     assert [record for record in records if record.message == line] == [
         _Record("ERROR", line, True)
     ]
@@ -446,6 +464,82 @@ async def test_a_cancelled_pass_propagates_at_once_and_closes_its_adapter(
 
     assert fixture.calls == ["A"]
     assert fixture.closes("A") == [1]
+
+
+@pytest.mark.parametrize("where", ["adapter-close", "scope-exit"])
+async def test_a_cancel_wins_over_an_error_raised_while_the_turn_unwinds(
+    fixture: _Fixture, where: str
+) -> None:
+    fixture.add("A")
+    fixture.add("B")
+    fixture.blocks["A"] = asyncio.Event()  # nothing sets it
+    if where == "adapter-close":
+        fixture.close_raises["A"] = RuntimeError("the close failed")
+
+    with logged() as records:
+        running = asyncio.create_task(fixture.job.run())
+        async with asyncio.timeout(5):
+            await fixture.entered.wait()
+        if where == "scope-exit":
+            fixture.exit_raises = RuntimeError("the rollback failed")
+        running.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(5):
+                await running
+
+    assert fixture.calls == ["A"]
+    assert fixture.closes("A") == [1]
+    assert [record for record in records if record.level == "ERROR"] == []
+
+
+@pytest.mark.parametrize("how", ["disabled", "removed"])
+async def test_a_source_disabled_or_removed_during_an_earlier_pass_is_skipped(
+    fixture: _Fixture, how: str
+) -> None:
+    a = fixture.add("A")
+    b = fixture.add("B")
+    await fixture.record(a, SyncRunKind.FULL, _T - timedelta(days=2))
+    await fixture.record(b, SyncRunKind.FULL, _T - timedelta(days=1))
+
+    async def during(passed: Source) -> None:
+        if passed.name != "A":
+            return
+        fixture.sources.remove(b)
+        if how == "disabled":
+            fixture.sources.append(b.evolve(enabled=False))
+
+    fixture.during = during
+    await fixture.job.last_done()
+    assert b.enabled
+    assert fixture.job.ages()[("B", "presence")] >= fixture.job.period.total_seconds(), (
+        "the premise: B is due by the job's own reading"
+    )
+
+    assert await fixture.job.run() is JobOutcome.DONE
+
+    assert fixture.calls == ["A"]
+    assert "B" not in fixture.adapters
+
+
+async def test_a_run_answered_still_running_is_logged_and_counts_as_a_failure(
+    fixture: _Fixture,
+) -> None:
+    a = fixture.add("A")
+    fixture.add("B")
+    fixture.status["A"] = SyncRunStatus.RUNNING
+    fixture.job.ask(a.id)
+
+    with logged() as records, pytest.raises(PresencePassFailed) as raised:
+        await fixture.job.run()
+
+    assert fixture.calls == ["A", "B"]
+    assert str(raised.value) == "the presence pass failed for: A"
+    errors = [record for record in records if record.level == "ERROR"]
+    assert len(errors) == 1
+    assert errors[0].message.startswith("A's turn in the presence job raised")
+    assert "running" in errors[0].message
+    assert fixture.job.period == ASKED_PERIOD, "A's ask is still stored"
 
 
 async def test_nothing_ran_answers_declined(fixture: _Fixture) -> None:

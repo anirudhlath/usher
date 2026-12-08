@@ -3,7 +3,10 @@
 from collections.abc import Iterable, Iterator
 
 import pytest
+from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 
 from usher import telemetry
 
@@ -68,3 +71,30 @@ def test_the_sync_age_gauge_reports_each_source_and_kind() -> None:
 
 def test_an_unregistered_sync_age_reader_observes_nothing() -> None:
     assert list(telemetry._observe_sync_age(CallbackOptions())) == []
+
+
+def test_the_sync_age_gauge_is_registered_as_usher_sync_age_in_seconds() -> None:
+    """The instrument itself: its name, its unit, its meter, and one point per reading."""
+    reader = InMemoryMetricReader()
+    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+    telemetry.register_sync_age_gauges(lambda: {("A", "presence"): 1_234.5})
+
+    data = reader.get_metrics_data()
+    assert data is not None
+    found = [
+        (scope.scope.name, metric)
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        if metric.name == "usher.sync.age"
+    ]
+
+    assert len(found) == 1
+    meter, metric = found[0]
+    assert meter == "usher.sync"
+    assert metric.unit == "s"
+    points = list(metric.data.data_points)
+    assert len(points) == 1
+    assert isinstance(points[0], NumberDataPoint)
+    assert points[0].value == 1_234.5
+    assert dict(points[0].attributes or {}) == {"source": "A", "kind": "presence"}
