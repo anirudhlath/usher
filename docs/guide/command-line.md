@@ -194,9 +194,9 @@ splitting the lanes across containers.
 - **`usher work --once`** claims one batch and exits. It does not drain the
   queue.
 - **`usher schedule --once`** runs whatever scheduled jobs are due on both
-  schedulers, for cron. It ticks each in turn, the sync one first and the general
-  one second. Bare `usher schedule` runs both loops. The alternative is `USHER_SCHEDULER_ENABLED` in exactly one
-  process. See the
+  schedulers, for cron. It ticks each in turn, the sync one first and the
+  general one second. Bare `usher schedule` runs both loops. The alternative is
+  `USHER_SCHEDULER_ENABLED` in exactly one process. See the
   [configuration guide](configuration.md#the-scheduler).
 
 ## Search and similarity

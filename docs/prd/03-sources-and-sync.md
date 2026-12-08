@@ -341,16 +341,15 @@ counts as no answer.
 
 An item that reappears in a walk is available again at that moment, and one a
 presence pass lists while Usher holds it unavailable is available again once the
-pass reads it. An item
-keeps the latest instant it was seen at — a walk's start, or the moment a push
-event read it — so a walk that began earlier and reads it again never exposes
-it to a later full walk's sweep. The sweep only ever sets `false`, and a row a
-push retracted after the source answered stays retracted. The one gap is a
-walk's too: a retraction landing while those rows are being written is undone
-until the next presence pass or full walk's sweep. The sweep asks only about
-available rows, so a row already retracted stays retracted until a walk or a
-presence pass lists it or a push event reads it, even while the source still
-serves it.
+pass reads it. An item keeps the latest instant it was seen at — a walk's start,
+or the moment a push event read it — so a walk that began earlier and reads it
+again never exposes it to a later full walk's sweep. The sweep only ever sets
+`false`, and a row a push retracted after the source answered stays retracted.
+The one gap is a walk's too: a retraction landing while those rows are being
+written is undone until the next presence pass or full walk's sweep. The sweep
+asks only about available rows, so a row already retracted stays retracted until
+a walk or a presence pass lists it or a push event reads it, even while the
+source still serves it.
 
 **A source is either a library this deployment owns or a *view* of somebody
 else's, and Usher does not model the difference.** Pointing Usher at a server
