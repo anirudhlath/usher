@@ -223,7 +223,8 @@ Push is the fast path, never the only path.
 |---|---|---|
 | **Push** | WebSocket event | Apply it inline when it is small; defer to a delta when it is large. A removal is always applied inline, asking the source a hundred items a request. A `WATCH_STATE_CHANGED` carrying its own payload merges with no request at all; one naming more than `push_max_items_per_event` items with no payload becomes a delta walk |
 | **Reconnect delta** | Socket re-established, or a push event deferred to a delta | Items changed since the last cursor. Bounded by `USHER_PUSH_GAP_MAX_ITEMS`, and **refused outright when there is no cursor** under `USHER_PUSH_GAP_CLOSE`'s `cursored` default |
-| **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; run it nightly from cron | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
+| **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; between walks the presence pass finds removals and new rows | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
+| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), and within an hour of a push connection, or `usher sync --kind presence` | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
 
 **A triggered sync is a queued job, never a walk run inside the request.** The
 route enqueues `JobKind.SYNC` — the item lane then the watch lane — and its 202
@@ -258,8 +259,8 @@ whole-library walk of the same kind continues the same `sync_runs` row, with
 the same `started_at`: completed units are skipped, and every other unit
 continues from the position it committed. Completed units are not read again
 however long ago they ran, so an item removed from one of their libraries since
-then stays available until the next full walk, which starts afresh, unless a
-push removal confirms it gone first. A run still
+then stays available until the next presence pass or full walk retracts it,
+unless a push removal confirms it gone first. A run still
 `running` whose heartbeat is under 10 minutes old is a live walk, and a second
 is refused, saying as durations how long ago that heartbeat moved and how long
 until a walk whose process stopped can be resumed. `usher sync` exits non-zero,
@@ -315,10 +316,10 @@ publishes one `title.updated` for each title or episode it retracted. A
 confirmed removal is applied at once, whatever its size: there is no
 retraction ceiling and no `push_max_items_per_event` deferral. Items Usher
 does not hold are not asked about, so a removed season, folder or library
-changes nothing here: the next full walk's sweep retracts what it held. If
+changes nothing here: the next presence pass retracts what it held. If
 the source cannot answer, the event fails like any failed read in the lane.
 The gap-closing delta after the reconnect does not retract the items; the
-next full walk's sweep does.
+next presence pass does.
 
 **Retraction is a separate step, and it can decline.** It runs only after a
 walk returns normally — after a whole-library walk, once every unit has
@@ -344,9 +345,10 @@ event read it — so a walk that began earlier and reads it again never exposes
 it to a later full walk's sweep. The sweep only ever sets `false`, and a row a
 push retracted after the source answered stays retracted. The one gap is a
 walk's too: a retraction landing while those rows are being written is undone
-until the next full walk's sweep. The sweep asks only about available rows, so a
-row already retracted stays retracted until a walk lists it or a push event reads
-it, even while the source still serves it.
+until the next presence pass or full walk's sweep. The sweep asks only about
+available rows, so a row already retracted stays retracted until a walk or a
+presence pass lists it or a push event reads it, even while the source still
+serves it.
 
 **A source is either a library this deployment owns or a *view* of somebody
 else's, and Usher does not model the difference.** Pointing Usher at a server
@@ -355,7 +357,7 @@ treats a walk that left many of a source's rows unlisted as the operator's to
 authorise, and the watch write-back writes play state to an account on a server
 the operator does not administer.
 
-**Only a full walk sweeps.**
+**A full walk and the presence pass both retract; only a full walk re-describes.**
 
 **A delta walk resumes from the newest completed run of *either* item lane**
 (full or delta). A full walk ignores every cursor. `watch_state` is a third lane

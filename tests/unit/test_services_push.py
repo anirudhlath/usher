@@ -1379,6 +1379,24 @@ async def test_a_deferred_event_triggers_a_gap_close(lane: _Lane) -> None:
     assert lane.gaps == 2
 
 
+async def test_each_connection_asks_for_a_pass_and_a_deferral_does_not(lane: _Lane) -> None:
+    """`connected` is called once per opened connection, and never on a deferral.
+
+    The interval is 0, so the deferral's gap close is not rate-limited away: `gaps == 3`
+    shows the deferral did close the gap again, and asked for nothing when it did.
+    """
+    lane.outcome = PushOutcome(deferred_to_delta=True)
+    asked: list[Source] = []
+    adapter = _ScriptedAdapter(SUPERVISED_SOURCE, [[_event("i1")], []])
+    supervisor = _supervisor(
+        lane, max_consecutive_failures=5, gap_min_interval_seconds=0.0, connected=asked.append
+    )
+    await _run_until_spent(supervisor, adapter)
+    assert adapter.push_connections == 2
+    assert lane.gaps == 3
+    assert asked == [SUPERVISED_SOURCE, SUPERVISED_SOURCE]
+
+
 async def test_gap_closing_is_rate_limited(lane: _Lane) -> None:
     """A flapping socket plus a delta per reconnect is a paged walk every few seconds.
 

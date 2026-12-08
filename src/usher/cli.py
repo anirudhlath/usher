@@ -34,6 +34,7 @@ from usher.composition import (
     build_pipeline,
     build_presence_pass,
     build_scheduler,
+    build_sync_scheduler,
     build_worker,
     close_gap,
     embedder,
@@ -102,6 +103,7 @@ from usher.telemetry import (
     register_queue_gauges,
     register_scheduler_gauges,
     register_search_gauges,
+    register_sync_age_gauges,
 )
 
 # `--phase all` runs `FULL_SEQUENCE` in order -- the six members of
@@ -720,24 +722,33 @@ async def _schedule(settings: Settings, *, once: bool) -> None:
     client, aclose_client = await llm_client(settings, report=False)
     provider, aclose_provider = await metadata_provider(settings)
     try:
-        scheduler = build_scheduler(
+        general = build_scheduler(
             settings,
             sessions=sessions,
             client=client,
             metadata=provider,
             user_id=DefaultUserId(sessions),
         )
-        register_scheduler_gauges(scheduler.read)
-        registered = len(scheduler.jobs)
+        # The sync jobs run on a scheduler of their own, as they do in the server.
+        sync, job = build_sync_scheduler(
+            settings,
+            work=unit_of_work(sessions, settings, events=NullEventPublisher()),
+            events=NullEventPublisher(),
+            user_id=DefaultUserId(sessions),
+        )
+        register_scheduler_gauges(lambda: {**general.read(), **sync.read()})
+        if job is not None:
+            register_sync_age_gauges(job.ages)
+        registered = len(general.jobs) + len(sync.jobs)
         if once:
-            ran = await scheduler.tick()
+            ran = await general.tick() + await sync.tick()
             # Both numbers, because `ran` alone cannot distinguish "nothing
             # was due" from "nothing is registered", and the second reads as a
             # healthy night on a deployment whose scheduler can do nothing.
             print(f"{ran} of {registered} scheduled jobs ran")
             return
         print(f"scheduling {registered} jobs every {settings.scheduler_tick_seconds:g}s")
-        await scheduler.run()
+        await asyncio.gather(general.run(), sync.run())
     finally:
         await aclose_provider()
         await aclose_client()

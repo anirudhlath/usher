@@ -246,7 +246,7 @@ class PushApplyService:
         brings its available episodes into the same removal, each asked about once. No
         ceiling and no `max_items_per_event` deferral: the source is asked a hundred ids
         a request. Ids Usher holds no row for -- seasons, folders, libraries -- change
-        nothing here; the next full walk's sweep retracts what they held.
+        nothing here; the next presence pass retracts what they held.
 
         The guard is `asked_at`, taken before anything is read, so a row a read has
         stamped since -- the item came back -- is spared. A failed confirmation raises,
@@ -338,6 +338,7 @@ class PushSupervisor:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[float, float], float] = random.uniform,
+        connected: Callable[[Source], None] | None = None,
     ) -> None:
         self._apply = apply
         self._close_gap = close_gap
@@ -349,6 +350,8 @@ class PushSupervisor:
         self._sleep = sleep
         self._clock = clock
         self._jitter = jitter
+        # Told once per opened connection, before its gap is closed, and never on a deferral.
+        self._connected = connected
 
     async def run(self, source: Source, adapter: SourceAdapter) -> None:
         """Hold this source's push channel for as long as it has one.
@@ -369,6 +372,8 @@ class PushSupervisor:
             received = adapter.push_messages_received
             try:
                 async with adapter.events() as events:
+                    if self._connected is not None:
+                        self._connected(source)
                     # After the connection, deliberately.
                     await self._gap(source, adapter, gate)
                     delivering = await self._note(source, adapter, delivering, outage)

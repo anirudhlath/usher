@@ -1,6 +1,7 @@
 """The server process's background lanes."""
 
 import asyncio
+import contextlib
 import dataclasses
 import gc
 import inspect
@@ -9,10 +10,19 @@ import json
 import time
 import uuid
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from loguru import logger
@@ -59,6 +69,7 @@ from tests.fakes.title_neighbor_repository import FakeTitleNeighborRepository
 from tests.fakes.title_repository import FakeTitleRepository
 from tests.fakes.watch_state_repository import FakeWatchStateRepository
 from tests.unit.rows import Library
+from usher import composition, telemetry
 from usher.api.lanes import LaneSupervisor
 from usher.composition import NO_CREDENTIALS, Pipeline, SourceRegistry
 from usher.config import Settings
@@ -68,11 +79,12 @@ from usher.domain.jobs import Job, JobKind, JobPriority, JobStatus
 from usher.domain.rows import BuiltRow, RowCard
 from usher.domain.source import Source
 from usher.domain.sync import SyncRun, SyncRunKind, SyncRunStatus
+from usher.domain.title import Title
 from usher.domain.watch import User
 from usher.ports.credentials import SourceCredentials
 from usher.ports.embedding import Embedder
 from usher.ports.errors import PortAuthFailed, PortUnavailable
-from usher.ports.events import EventPublisher
+from usher.ports.events import ClientEventKind, EventPublisher
 from usher.ports.jobs import JobQueue, JobRequest
 from usher.ports.llm import LLMClient
 from usher.ports.repository import (
@@ -82,6 +94,7 @@ from usher.ports.repository import (
     WatchStateRepository,
 )
 from usher.ports.rows import RowContext, RowProvider, ScoredRow
+from usher.ports.scheduler import JobOutcome, ScheduledJob
 from usher.ports.source import (
     SourceAdapter,
     SourceAdapterFactory,
@@ -95,9 +108,11 @@ from usher.services.home import SCREEN_STALE_GRACE, HomeService
 from usher.services.ingest import IngestService
 from usher.services.jobs import DEFAULT_LEASE_SECONDS
 from usher.services.matching import MatchService
+from usher.services.presence_job import PRESENCE_JOB_NAME
 from usher.services.reconcile import AfterSeed, ReconcileService
 from usher.services.rows import ROW_PROVIDERS
 from usher.services.rows.cache import Freshness, RefreshQueue, RowCache
+from usher.services.scheduler import Scheduler
 from usher.services.search import SearchService
 from usher.services.similar import SimilarityService
 from usher.services.taste import TasteService
@@ -376,6 +391,8 @@ class _Fakes:
     sources: FakeSourceRepository
     credentials: FakeCredentialStore
     media_items: FakeMediaItemRepository
+    # Shared too, so a case can seed a title that a presence pass's own unit of work matches.
+    titles: FakeTitleRepository
     # Shared for the reason the docstring gives, and it is load-bearing for the gap-
     # closer's guard specifically: "has this source ever completed an item-lane run" is
     # a question about the *database*, so a `sync_runs` table minted per unit of work
@@ -408,7 +425,7 @@ def _pipeline(
     providers: Sequence[RowProvider] = ROW_PROVIDERS,
     provider_settings: RowProviderSettingsRepository | None = None,
 ) -> Pipeline:
-    titles = FakeTitleRepository()
+    titles = fakes.titles
     matching = FakeTitleMatchRepository(titles)
     embeddings = FakeTitleEmbeddingRepository()
     neighbors = FakeTitleNeighborRepository()
@@ -628,6 +645,7 @@ def fakes() -> _Fakes:
         sources=FakeSourceRepository(),
         credentials=FakeCredentialStore(),
         media_items=FakeMediaItemRepository(),
+        titles=FakeTitleRepository(),
         runs=FakeSyncRunRepository(),
         queue=_CountingQueue(),
         adapters=_Adapters(),
@@ -2696,3 +2714,339 @@ async def test_the_refresh_is_a_root_span_linked_to_the_request_that_served_stal
     build = spans["row.build"]
     assert build.parent is not None
     assert build.parent.span_id == refresh.context.span_id
+
+
+# -- the sync scheduler, and a connection's ask -------------------------
+
+
+@pytest.fixture
+def scheduler_gauges() -> Iterator[None]:
+    """A gauge's reader outlives the case that registered it; the slots are module state."""
+    yield
+    telemetry._scheduler.clear()
+    telemetry._sync_age.clear()
+
+
+class _PresenceStandIn(ScheduledJob):
+    """A presence job that records what it was asked and when it ran, and reads no database."""
+
+    name = PRESENCE_JOB_NAME
+    period = timedelta(hours=6)
+
+    def __init__(
+        self,
+        *,
+        last: datetime | None = None,
+        ages: Mapping[tuple[str, str], float] | None = None,
+        on_run: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        self.asked: list[uuid.UUID] = []
+        self.windows: list[tuple[float, float]] = []
+        self._last = last
+        self._ages = dict(ages or {})
+        self._on_run = on_run
+
+    def ask(self, source_id: uuid.UUID) -> None:
+        self.asked.append(source_id)
+
+    def ages(self) -> Mapping[tuple[str, str], float]:
+        return self._ages
+
+    async def last_done(self) -> datetime | None:
+        return self._last if self._last is not None else datetime.now(UTC)
+
+    async def run(self) -> JobOutcome:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        if self._on_run is not None:
+            await self._on_run()
+        self.windows.append((started, loop.time()))
+        return JobOutcome.DONE
+
+
+class _GeneralStandIn(ScheduledJob):
+    """A general job, due by `last`, whose run waits on `release` with a deadline that gives up."""
+
+    name = "general.stand-in"
+    period = timedelta(days=1)
+
+    def __init__(self, *, last: datetime | None, release: asyncio.Event | None = None) -> None:
+        self.windows: list[tuple[float, float]] = []
+        self.started = asyncio.Event()
+        self._last = last
+        self._release = release
+
+    async def last_done(self) -> datetime | None:
+        return self._last
+
+    async def run(self) -> JobOutcome:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        self.started.set()
+        if self._release is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._release.wait(), timeout=2.0)
+        self.windows.append((started, loop.time()))
+        return JobOutcome.DONE
+
+
+def _sync_builder(
+    job: _PresenceStandIn | None,
+) -> Callable[..., tuple[Scheduler, _PresenceStandIn | None]]:
+    def build(
+        settings: Settings, *, work: object, events: object, user_id: object
+    ) -> tuple[Scheduler, _PresenceStandIn | None]:
+        scheduler = Scheduler(tick_seconds=settings.scheduler_tick_seconds, lane="scheduler.sync")
+        if job is not None:
+            scheduler.register(job)
+        return scheduler, job
+
+    return build
+
+
+def _general_builder(job: ScheduledJob) -> Callable[..., Scheduler]:
+    def build(settings: Settings, **_: object) -> Scheduler:
+        scheduler = Scheduler(tick_seconds=settings.scheduler_tick_seconds)
+        scheduler.register(job)
+        return scheduler
+
+    return build
+
+
+async def _delivers(fakes: _Fakes, name: str, external_id: str) -> None:
+    """Wait for `name`'s lane to connect, then push it one item and wait for it to be stored."""
+    await _drain(lambda: name in fakes.adapters.built)
+    adapter = fakes.adapters.built[name]
+    adapter.seed(_item(external_id), datetime.now(UTC))
+    adapter.push(SourceEvent(kind=SourceEventKind.ITEM_UPDATED, external_ids=(external_id,)))
+    await _drain(lambda: external_id in _stored(fakes.media_items))
+
+
+async def test_a_connection_asks_the_presence_job_for_a_pass(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, scheduler_gauges: None
+) -> None:
+    source = _source("A")
+    await _seed(fakes, source)
+    job = _PresenceStandIn()
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", _sync_builder(job))
+    supervisor = _supervisor(fakes, worker_enabled=False, scheduler_enabled=True)
+    await supervisor.start()
+    try:
+        await _delivers(fakes, "A", "a-1")
+    finally:
+        await supervisor.stop()
+    assert job.asked == [source.id]
+
+
+async def test_under_never_a_connection_asks_for_nothing(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, scheduler_gauges: None
+) -> None:
+    await _seed(fakes, _source("A"))
+    job = _PresenceStandIn()
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", _sync_builder(job))
+    supervisor = _supervisor(
+        fakes, worker_enabled=False, scheduler_enabled=True, push_gap_close="never"
+    )
+    await supervisor.start()
+    try:
+        await _delivers(fakes, "A", "a-1")
+    finally:
+        await supervisor.stop()
+    assert job.asked == []
+
+
+async def test_with_no_presence_job_a_connection_asks_nothing_and_raises_nothing(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, scheduler_gauges: None
+) -> None:
+    await _seed(fakes, _source("A"))
+    built: list[tuple[Scheduler, object]] = []
+    real = composition.build_sync_scheduler
+
+    def spy(settings: Settings, **kwargs: Any) -> tuple[Scheduler, object]:
+        pair = real(settings, **kwargs)
+        built.append(pair)
+        return pair
+
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", spy)
+    supervisor = _supervisor(
+        fakes, worker_enabled=False, scheduler_enabled=True, presence_period_hours=0
+    )
+    await supervisor.start()
+    try:
+        await _delivers(fakes, "A", "a-1")
+        assert supervisor.crashed_sources() == []
+        assert supervisor.running_sources() == ["A"]
+    finally:
+        await supervisor.stop()
+    assert len(built) == 1
+    scheduler, job = built[0]
+    assert job is None
+    assert scheduler.jobs == ()
+
+
+async def test_a_due_pass_runs_while_a_blocked_job_holds_the_other_scheduler(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, scheduler_gauges: None
+) -> None:
+    """A pass never waits behind the rebuild: the two jobs' windows on the loop's clock overlap.
+
+    The general job waits for the pass to release it, and gives up after two seconds, so
+    one scheduler running both would record two disjoint windows rather than hang.
+    """
+    release = asyncio.Event()
+    blocked = _GeneralStandIn(last=None, release=release)
+
+    async def _pass() -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(blocked.started.wait(), timeout=2.0)
+        await asyncio.sleep(0.02)
+        release.set()
+
+    passing = _PresenceStandIn(last=datetime.now(UTC) - timedelta(days=1), on_run=_pass)
+    monkeypatch.setattr("usher.api.lanes.build_scheduler", _general_builder(blocked))
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", _sync_builder(passing))
+    supervisor = _supervisor(
+        fakes, push_enabled=False, worker_enabled=False, scheduler_enabled=True
+    )
+    await supervisor.start()
+    try:
+        await _drain(lambda: bool(blocked.windows) and bool(passing.windows))
+    finally:
+        await supervisor.stop()
+    assert len(blocked.windows) == 1 and len(passing.windows) == 1, "the premise: both ran once"
+    (b_start, b_end), (p_start, p_end) = blocked.windows[0], passing.windows[0]
+    overlap = min(b_end, p_end) - max(b_start, p_start)
+    assert overlap > 0, (
+        f"the pass waited behind the blocked job: {blocked.windows} {passing.windows}"
+    )
+
+
+async def test_stop_stops_both_schedulers(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, scheduler_gauges: None
+) -> None:
+    general = Scheduler(tick_seconds=300.0)
+    sync = Scheduler(tick_seconds=300.0, lane="scheduler.sync")
+    monkeypatch.setattr("usher.api.lanes.build_scheduler", lambda settings, **_: general)
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", lambda settings, **_: (sync, None))
+    supervisor = _supervisor(
+        fakes, push_enabled=False, worker_enabled=False, scheduler_enabled=True
+    )
+    await supervisor.start()
+    general_task, sync_task = general.task(), sync.task()
+    assert general_task is not None and sync_task is not None, "the premise: both started"
+    assert supervisor.scheduler_running() is True
+    await supervisor.stop()
+    assert general_task.done() and sync_task.done()
+    assert supervisor.scheduler_running() is False
+
+
+async def test_scheduler_running_needs_both_schedulers_live(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, scheduler_gauges: None
+) -> None:
+    general = Scheduler(tick_seconds=300.0)
+    sync = Scheduler(tick_seconds=300.0, lane="scheduler.sync")
+    monkeypatch.setattr("usher.api.lanes.build_scheduler", lambda settings, **_: general)
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", lambda settings, **_: (sync, None))
+    supervisor = _supervisor(
+        fakes, push_enabled=False, worker_enabled=False, scheduler_enabled=True
+    )
+    await supervisor.start()
+    try:
+        assert supervisor.scheduler_running() is True
+        await sync.stop()
+        assert supervisor.scheduler_running() is False
+    finally:
+        await supervisor.stop()
+
+
+async def test_the_due_gauge_reads_both_schedulers(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    meter_reader: InMemoryMetricReader,
+    scheduler_gauges: None,
+) -> None:
+    hour_ago = datetime.now(UTC) - timedelta(hours=1)
+    general = _GeneralStandIn(last=hour_ago)
+    presence = _PresenceStandIn(last=hour_ago)
+    monkeypatch.setattr("usher.api.lanes.build_scheduler", _general_builder(general))
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", _sync_builder(presence))
+    supervisor = _supervisor(
+        fakes, push_enabled=False, worker_enabled=False, scheduler_enabled=True
+    )
+    await supervisor.start()
+    try:
+        await _drain(
+            lambda: (
+                {
+                    labels["job"]
+                    for _, labels in gauge_readings(meter_reader, "usher.scheduler.job.due")
+                }
+                == {general.name, PRESENCE_JOB_NAME}
+            ),
+            note=lambda: f"{gauge_readings(meter_reader, 'usher.scheduler.job.due')}",
+        )
+    finally:
+        await supervisor.stop()
+    assert general.windows == [] and presence.windows == [], "the premise: neither was due"
+
+
+async def test_the_age_gauge_reads_the_presence_job(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    meter_reader: InMemoryMetricReader,
+    scheduler_gauges: None,
+) -> None:
+    job = _PresenceStandIn(ages={("A", "presence"): 4_321.0})
+    monkeypatch.setattr("usher.api.lanes.build_sync_scheduler", _sync_builder(job))
+    supervisor = _supervisor(
+        fakes, push_enabled=False, worker_enabled=False, scheduler_enabled=True
+    )
+    assert gauge_readings(meter_reader, "usher.sync.age") == [], "the premise: no reading yet"
+    await supervisor.start()
+    try:
+        assert gauge_readings(meter_reader, "usher.sync.age") == [
+            (4_321.0, {"source": "A", "kind": "presence"})
+        ]
+    finally:
+        await supervisor.stop()
+
+
+async def test_a_pass_publishes_to_the_lanes_bus(fakes: _Fakes, scheduler_gauges: None) -> None:
+    """The real sync scheduler over the fakes' unit of work: a due pass reads a missing item.
+
+    The item changed before the walk began, so the gap close's delta does not list it, and
+    the newest `PRESENCE` run matching it shows the read was the pass's own.
+    """
+    source = _source("A")
+    await _seed(fakes, source)
+    walked_at = datetime.now(UTC) - timedelta(hours=7)
+    await fakes.runs.add(
+        SyncRun(
+            source_id=source.id,
+            kind=SyncRunKind.FULL,
+            status=SyncRunStatus.COMPLETED,
+            started_at=walked_at,
+            finished_at=walked_at,
+        )
+    )
+    title = Title(
+        kind=TitleKind.MOVIE, tmdb_id=329865, name="Arrival", sort_name="Arrival", year=2016
+    )
+    await fakes.titles.add(title)
+    fakes.adapters.stock(_item("emby-new"), walked_at - timedelta(hours=1))
+    assert await fakes.titles.get(title.id) is not None, "the premise: the title exists"
+    assert _stored(fakes.media_items) == [], "the premise: the source holds no row for the item"
+    supervisor = _supervisor(
+        fakes, push_enabled=False, worker_enabled=False, scheduler_enabled=True
+    )
+    await supervisor.start()
+    try:
+        await _drain(lambda: any(event.title_id == title.id for event in fakes.events.published))
+    finally:
+        await supervisor.stop()
+    updated = [event for event in fakes.events.published if event.title_id == title.id]
+    assert [(event.kind, dict(event.data)) for event in updated] == [
+        (ClientEventKind.TITLE_UPDATED, {"fields": ["availability"]})
+    ]
+    latest = await fakes.runs.latest_run(source.id, SyncRunKind.PRESENCE)
+    assert latest is not None and latest.status is SyncRunStatus.COMPLETED
+    assert latest.items_matched == 1

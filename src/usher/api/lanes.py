@@ -21,6 +21,7 @@ from usher.composition import (
     build_push_applier,
     build_row_context,
     build_scheduler,
+    build_sync_scheduler,
     build_worker,
     close_gap,
     open_adapter,
@@ -35,6 +36,7 @@ from usher.ports.metadata import MetadataProvider
 from usher.ports.source import SourceAdapter, SourceEvent
 from usher.services.home import HomeService
 from usher.services.jobs import JobWorker, WorkerLoop
+from usher.services.presence_job import PresenceJob
 from usher.services.push import PushOutcome, PushSupervisor
 from usher.services.rows import enabled_row_providers, row_provider_settings
 from usher.services.rows.cache import RefreshQueue, RowCache, StaleScreen
@@ -44,6 +46,7 @@ from usher.telemetry import (
     register_queue_gauges,
     register_scheduler_gauges,
     register_search_gauges,
+    register_sync_age_gauges,
 )
 
 _tracer = trace.get_tracer("usher.rows")
@@ -124,6 +127,11 @@ class LaneSupervisor:
         # rather than being one of the four above: `Scheduler.stop()` cancels and
         # awaits it, for the same reason `JobWorker` owns its heartbeat.
         self._scheduler: Scheduler | None = None
+        # The sync jobs' own scheduler, so a pass never waits behind the rebuild, and its
+        # presence job, which a push connection asks. `None` until `start()` builds them,
+        # and the job stays `None` when `USHER_PRESENCE_PERIOD_HOURS` is 0.
+        self._sync_scheduler: Scheduler | None = None
+        self._presence_job: PresenceJob | None = None
         # What `JobWorker.recover()` returned, kept rather than discarded -- see
         # `recovered_claims()` below. `None` until the first recovery pass returns,
         # so a process running no worker lane reports *not probed*, not *no orphans*.
@@ -159,19 +167,28 @@ class LaneSupervisor:
             # fixture does not have to grow a third `scheduler_enabled=False`.
             # The process's own client and provider, never new ones: the seed-row job
             # is registered only where this process already holds a client.
-            self._scheduler = build_scheduler(
+            general = build_scheduler(
                 self._settings,
                 sessions=self._sessions,
                 client=self._client,
                 metadata=self._provider,
                 user_id=self._user_id,
             )
+            sync, job = build_sync_scheduler(
+                self._settings, work=self._work, events=self._events, user_id=self._user_id
+            )
+            # Both stored before the first `await`, so a push lane connecting meanwhile
+            # finds the job to ask.
+            self._scheduler, self._sync_scheduler, self._presence_job = general, sync, job
             # Registered here rather than unconditionally in `create_app`: with no
             # scheduler there is no snapshot to read, and "no reader, no observation"
             # keeps a scheduler-less process from publishing a series about jobs it
             # does not run.
-            register_scheduler_gauges(self._scheduler.read)
-            await self._scheduler.start()
+            register_scheduler_gauges(lambda: {**general.read(), **sync.read()})
+            if job is not None:
+                register_sync_age_gauges(job.ages)
+            await general.start()
+            await sync.start()
 
     async def stop(self) -> None:
         """Cancel every lane, then close every adapter.
@@ -197,8 +214,9 @@ class LaneSupervisor:
         # through its own `stop()` rather than joining the gather above. An
         # in-flight job is cancelled at its next `await`; `ScheduledJob.run`
         # carries what that obliges an implementation to.
-        if self._scheduler is not None:
-            await self._scheduler.stop()
+        for scheduler in (self._scheduler, self._sync_scheduler):
+            if scheduler is not None:
+                await scheduler.stop()
         self._lanes.clear()
         self._crashed_at.clear()
         self._worker = None
@@ -232,7 +250,7 @@ class LaneSupervisor:
         return self._worker is not None and not self._worker.done()
 
     def scheduler_running(self) -> bool:
-        """Whether the scheduled-work lane has a live task.
+        """Whether every scheduler `start` built, the general one and the sync one, has a live task.
 
         **Deliberately not part of `running_sources()` and deliberately not in
         `ReadinessChecks`**, for `rows_refreshing()`'s reason exactly: it is
@@ -243,7 +261,8 @@ class LaneSupervisor:
         waiting on a job, because "the job never ran" and "the lane was never
         started" are different failures and only the second is a wiring bug.
         """
-        return self._scheduler is not None and self._scheduler.running()
+        built = [one for one in (self._scheduler, self._sync_scheduler) if one is not None]
+        return bool(built) and all(one.running() for one in built)
 
     def recovered_claims(self) -> int | None:
         """The total `JobWorker.recover()` has returned here, or `None` if never asked.
@@ -403,6 +422,8 @@ class LaneSupervisor:
             backoff_seconds=self._settings.push_backoff_seconds,
             max_backoff_seconds=self._settings.push_max_backoff_seconds,
             gap_min_interval_seconds=self._settings.push_gap_min_interval_seconds,
+            # Under `never` a connection closes no gap, so it asks for no pass either.
+            connected=None if self._settings.push_gap_close == "never" else self._ask_for_pass,
         )
         self._lanes[source.id] = asyncio.create_task(
             self._guard(source, supervisor, adapter),
@@ -478,6 +499,14 @@ class LaneSupervisor:
     async def _close_gap(self, source: Source, adapter: SourceAdapter) -> None:
         """PRD 03's reconnect delta: the item lane, then the watch lane."""
         await close_gap(self._work, self._settings, source, adapter, user_id=self._user_id)
+
+    def _ask_for_pass(self, source: Source) -> None:
+        """A connection opened: ask the presence job to pass over `source` soon.
+
+        Does nothing while no job is registered: the scheduler is off, or the period is 0.
+        """
+        if self._presence_job is not None:
+            self._presence_job.ask(source.id)
 
     async def _write_push_available(self, source: Source, available: bool) -> None:
         async with self._work() as pipeline:

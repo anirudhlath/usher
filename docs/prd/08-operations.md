@@ -247,7 +247,7 @@ local state can answer.**
 | A refused availability sweep | The sweep retracts **nothing** and the run records `FAILED` with the two numbers and the ceiling; the catalog is unaffected. `usher sync` **exits non-zero** on it and names `usher sync --allow-full-retraction`, which is the operator's action *if the removal was intended*. `usher.sync.retraction.fraction{outcome="refused"}` is recorded on every finished full walk, so a flat zero means "nothing was shed". ⚠️ On a *view* of somebody else's library a refusal can be the steady state, tripped first by Usher's own partial coverage rather than the owner's deletions — check that the last full walk **completed** before reaching for the flag |
 | A presence pass over the retraction ceiling | Nothing is asked, and the run is `FAILED` with `availability_ceiling`. `usher sync --kind presence` **exits non-zero** on it and names `usher sync --kind presence --allow-full-retraction`, which is the operator's step *if the removals were intended* |
 | A presence pass over the read bound | The removals happen, nothing is read, and the run is `FAILED` with `presence_read_ceiling`. A full walk reads them |
-| A source cannot confirm a removal | A full walk's sweep retracts **nothing** and stamps nothing, and the run records `FAILED` with the error. It is not the ceiling's `availability_ceiling`, so the next full walk resumes the run, walks no unit again, and only sweeps. The catalog is unaffected. A push removal the source cannot confirm fails its event like any failed read in the lane and changes nothing; the gap-closing delta after the reconnect never retracts, so the removal waits for the next full walk's sweep |
+| A source cannot confirm a removal | A full walk's sweep retracts **nothing** and stamps nothing, and the run records `FAILED` with the error. It is not the ceiling's `availability_ceiling`, so the next full walk resumes the run, walks no unit again, and only sweeps. The catalog is unaffected. A push removal the source cannot confirm fails its event like any failed read in the lane and changes nothing; the gap-closing delta after the reconnect never retracts, so the removal waits for the next presence pass |
 | Source credentials rejected | `GET /admin/sources/{id}/status` reports `authenticated: false`; re-authentication is retried after a cooldown rather than on every call. A push lane marks `supports_push = false` and waits a day before its next try; its gauge reads 0, and its ERROR says to store the new password with `usher set-credentials` and restart Usher. Catalog unaffected |
 | Push socket drops | Backoff reconnect; delta reconcile on reconnect, **only when a completed walk gives that delta a cursor** (`USHER_PUSH_GAP_CLOSE`). The same refusal covers a push event deferred to a delta. After `USHER_PUSH_MAX_CONSECUTIVE_FAILURES` (default 5) mark `supports_push = false`, log one ERROR, and keep trying: the wait doubles up to `USHER_PUSH_MAX_BACKOFF_SECONDS` and stays there. **The failure counter resets on delivery, not on connection**, and any message is delivery — a `Sessions` frame that maps to no event included — so the ceiling counts consecutive connections that delivered nothing. The adapter stays open, so the gauge reads 0 until a connection delivers. Until then the status route answers `push_available: false` when its own check authenticates, and `null` when it reports `authenticated: false`, as it does while the source is unreachable or refuses the login. The column returns to `true` at the first event that maps to something |
 | A push lane crashes | `/health/ready` names the source in `lanes.crashed_sources` and its gauge reads 0 until a refresh at least `USHER_PUSH_MAX_BACKOFF_SECONDS` after the crash, or after a restart that could not open an adapter, starts a new lane on a new adapter. `usher.source.push.crashes` counts them. A source with no push channel is not a crash: its lane ends, its adapter is released, and the status route answers `push_available: null` |
@@ -385,9 +385,9 @@ Abbreviated, not literal. The Postgres healthcheck's `-h 127.0.0.1` and the
   unavailable, refused authentication or rate-limited.
   `usher --traceback <command>` re-raises. Ctrl-C exits 130.
 
-### Scheduled work — three named jobs, no table, and off by default
+### Scheduled work — four named jobs on two schedulers, no table, and off by default
 
-Three jobs are registered, each with a name and a period — no crontab
+Four jobs are registered, each with a name and a period — no crontab
 expression, no calendar, no timezone, no dependency graph:
 
 | job | what it runs | `last_done()` reads | period |
@@ -395,6 +395,11 @@ expression, no calendar, no timezone, no dependency graph:
 | `search_queries` retention | `DELETE FROM search_queries WHERE at < :cutoff`, chunked, a commit per chunk | `min(min(search_queries.at) + window, now)` | 1 day |
 | the neighbour rebuild | `usher similar --rebuild`'s batch, `resume=True` | `min(title_neighbors.computed_at)` | `USHER_SIMILAR_REBUILD_PERIOD_HOURS`, 24 h |
 | `seed_rows.build` | each due seed's Because You Watched row ([06](06-rows-and-recommendations.md)), one at a time, over the household's 12 most recent titles, a commit per seed | when this process last completed a run, held in memory, so `None` until one has | 15 min |
+| `sync.presence` | a presence pass over each due enabled source, oldest first ([03](03-sources-and-sync.md)) | per enabled source, the newest completed presence pass or full walk, and the oldest of those | `USHER_PRESENCE_PERIOD_HOURS`, 6 h, or 1 h after a push connection; 0 registers no job |
+
+**Sync jobs run on a scheduler of their own**, so a presence pass never waits
+behind the neighbour rebuild. A rejected login holds a source's passes for a day,
+unless a run on that source completes first.
 
 **The seed-row job is registered only in a process holding an LLM client**: the
 server with `USHER_WORKER_ENABLED` and `USHER_LLM_ENABLED` both on, or `usher
@@ -405,7 +410,7 @@ run it. A run with nothing due makes no model or provider call.
 row is kept.** The window is `USHER_SEARCH_QUERY_RETENTION_DAYS`. An empty
 table counts as done.
 
-**All three jobs converge after a failure.** An interrupted prune keeps the chunks it
+**All four jobs converge after a failure.** An interrupted prune keeps the chunks it
 committed. The registered rebuild always resumes (an operator types
 `usher similar --rebuild --resume`), and a seed it cannot clear is re-attempted
 once per run rather than looped on. The seed-row walk keeps every seed it
@@ -418,9 +423,9 @@ written by a model this deployment is not configured with**, logs both names at
 `ERROR` and reports nothing as done. An operator typing
 `usher similar --rebuild` is not refused.
 
-**`USHER_SCHEDULER_ENABLED` defaults to `false`.** It turns the scheduler on
+**`USHER_SCHEDULER_ENABLED` defaults to `false`.** It turns both schedulers on
 in the server and in bare `usher push`, which runs the server's lanes; `usher
-schedule` runs it whatever the setting says. Nothing stops two processes
+schedule` runs both whatever the setting says. Nothing stops two processes
 starting the same job at once.
 
 **A period is a minimum interval since last completion, not a wall-clock
