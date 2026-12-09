@@ -189,7 +189,7 @@ Three separate CI jobs (`console`, `console-e2e`, `console-visual`), and
 
 ```bash
 uv run pytest tests/unit             # no Docker, no network
-uv run pytest tests/integration      # Docker: testcontainers, pgvector/pgvector:pg17
+uv run pytest tests/integration      # Docker: testcontainers, pgvector/pgvector:0.8.6-pg17
 uv run pytest -m "not integration"   # marker equivalent of tests/unit
 uv run pytest -m integration         # and of tests/integration; kept in sync deliberately
 

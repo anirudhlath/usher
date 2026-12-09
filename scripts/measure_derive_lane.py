@@ -287,7 +287,7 @@ def main() -> int:
     from testcontainers.community.postgres import PostgresContainer
 
     with PostgresContainer(
-        "pgvector/pgvector:pg17",
+        "pgvector/pgvector:0.8.6-pg17",
         username="usher",
         password="usher",  # noqa: S106 -- a throwaway container's own credential
         dbname="usher",
