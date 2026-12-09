@@ -128,6 +128,8 @@ class EmbyHarness(SourceHarness):
             ),
             client=self._client,
             page_size=PAGE_SIZE,
+            id_page_size=PAGE_SIZE,
+            id_page_size_max=PAGE_SIZE,
             push_connect=self._push_connector,
             push_poll_seconds=0.001,
             # A closure over the attribute, not a captured value, so

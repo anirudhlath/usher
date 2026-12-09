@@ -705,6 +705,15 @@ export const CONFIG: readonly SettingRow[] = [
     secret: false,
     measured: true,
   },
+  {
+    key: 'USHER_PRESENCE_PERIOD_HOURS',
+    group: 'lanes',
+    def: '6.0',
+    about:
+      "Minimum hours between presence passes over one source: a pass lists every id the source serves, retracts what is confirmed gone and reads what Usher lacks. A source's newer completed pass or full walk counts. 0 turns passes off. It sits behind USHER_SCHEDULER_ENABLED, like every scheduled job.",
+    secret: false,
+    measured: false,
+  },
 
   /* ------------------------------------------------------------------ sse */
   {

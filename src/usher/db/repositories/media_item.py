@@ -122,6 +122,21 @@ SELECT external_id FROM media_items
 WHERE source_id = :source_id AND external_id = ANY(:external_ids) AND available
 """
 
+# A keyset over `uq_media_items_source_external`, on the column's default collation so
+# the index serves the `ORDER BY`. The resume arm is a second statement, not an `OR`.
+_AVAILABILITY_FIRST_PAGE = """
+SELECT external_id, available FROM media_items
+WHERE source_id = :source_id
+ORDER BY external_id
+LIMIT :limit
+"""
+_AVAILABILITY_PAGE_AFTER = """
+SELECT external_id, available FROM media_items
+WHERE source_id = :source_id AND external_id > :after
+ORDER BY external_id
+LIMIT :limit
+"""
+
 # A series' own row is the one with no `episode_id`; its episodes share its `title_id`.
 _AVAILABLE_EPISODES_OF = """
 SELECT episode.external_id FROM media_items AS series
@@ -346,6 +361,21 @@ class PostgresMediaItemRepository(MediaItemRepository):
                 .all()
             )
         return frozenset(rows)
+
+    async def availability_page(
+        self, source_id: uuid.UUID, *, after: str | None, limit: int
+    ) -> list[tuple[str, bool]]:
+        statement, binds = (
+            (_AVAILABILITY_FIRST_PAGE, {"source_id": source_id, "limit": limit})
+            if after is None
+            else (
+                _AVAILABILITY_PAGE_AFTER,
+                {"source_id": source_id, "after": after, "limit": limit},
+            )
+        )
+        with self._session.no_autoflush:
+            rows = (await self._session.execute(text(statement), binds)).all()
+        return [(external_id, available) for external_id, available in rows]
 
     async def available_episodes_of(
         self, source_id: uuid.UUID, external_ids: Collection[str]

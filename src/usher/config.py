@@ -354,6 +354,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = False
     # How long the loop sleeps between ticks.
     scheduler_tick_seconds: float = Field(default=300.0, ge=60.0)
+    # Hours between presence passes over a source (`sync.presence`); 0 registers no job.
+    presence_period_hours: float = Field(default=6.0, ge=0.0)
 
     # The neighbour rebuild's period (M10's J6), the scheduler's second registration.
     similar_rebuild_period_hours: float = Field(default=24.0, ge=1.0)

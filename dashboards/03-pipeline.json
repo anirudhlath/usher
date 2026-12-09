@@ -760,7 +760,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Retraction checks, by path and outcome",
-      "description": "usher.sync.retraction.checks, as usher_sync_retraction_checks_total, labelled source, path and outcome: every item a full walk's sweep (path sweep) or a push removal (path push) asked the source about before retracting it. Outcome gone is what the source confirmed gone; Usher then retracts it unless the row was seen since the sweep's run began, or since Usher took up the push removal. A sweep resumed after a failed commit or a cancel asks again and counts again, so gone can exceed what was retracted. Outcome served is what the source still serves and Usher left available -- on the sweep path, the rows a sweep that did not ask would have retracted. The cumulative counter is plotted rather than its rate, so a flat line means nothing was asked of any source. It restarts from zero when Usher restarts.\n\n**There is no series until a sweep or a push removal has asked a source something**, so an empty panel on a fresh deployment means nothing has been asked yet.",
+      "description": "usher.sync.retraction.checks, as usher_sync_retraction_checks_total, labelled source, path and outcome: every item a full walk's sweep (path sweep), a push removal (path push) or a presence pass (path presence) asked the source about before retracting it. A pass asks about every candidate on every pass, the rows its source no longer lists, so its served count is large and its lines dominate the panel. Outcome gone is what the source confirmed gone; Usher then retracts it unless the row was seen since the sweep's run began, since Usher took up the push removal, or since the pass asked. A sweep resumed after a failed commit or a cancel asks again and counts again, so gone can exceed what was retracted. Outcome served is what the source still serves and Usher left available -- on the sweep path, the rows a sweep that did not ask would have retracted. The cumulative counter is plotted rather than its rate, so a flat line means nothing was asked of any source. It restarts from zero when Usher restarts.\n\n**There is no series until a sweep, a push removal or a presence pass has asked a source something**, so an empty panel on a fresh deployment means nothing has been asked yet.",
       "datasource": {
         "type": "prometheus",
         "uid": "usher-prometheus"
@@ -818,7 +818,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Listing page size, by source",
-      "description": "usher.source.listing.page_size, as usher_source_listing_page_size_ratio, labelled source: the items that source's adapter asks for in its next listing request. It starts at USHER_SOURCE_PAGE_SIZE and moves up to USHER_SOURCE_PAGE_SIZE_MAX, doubling while a doubling hands the writer at least 10% more items a second per walker, and settles a step back after the first doubling that does not. A listing page that fails as unreachable halves it, never below USHER_SOURCE_PAGE_SIZE, and settles it there, and a 429 leaves it alone. A size settled below USHER_SOURCE_PAGE_SIZE_MAX tries the next doubling again after 100 more pages. **A line pinned at USHER_SOURCE_PAGE_SIZE_MAX usually means fetching is still the bottleneck**, unless the two settings are equal, which turns adaptation off and holds the line flat.\n\n\u26a0\ufe0f **The line ends shortly after listing stops.** The gauge is written only as a listing page arrives, and the SDK clears it after each collection, so a server that is not listing shows no series rather than a zero.",
+      "description": "usher.source.listing.page_size, as usher_source_listing_page_size_ratio, labelled source and listing: the items that source's adapter asks for in its next request of that listing. listing is items for the walks and ids for the presence pass's id listing. A walk's size starts at USHER_SOURCE_PAGE_SIZE and moves up to USHER_SOURCE_PAGE_SIZE_MAX; the id listing's starts at 10,000 and moves up to 50,000, which no setting changes. Either doubles while a doubling hands the writer at least 10% more items a second per walker, and settles a step back after the first doubling that does not. A listing page that fails as unreachable halves it, never below where it started, and settles it there, and a 429 leaves it alone. A size settled below its ceiling tries the next doubling again after 100 more pages. **An items line pinned at USHER_SOURCE_PAGE_SIZE_MAX usually means fetching is still the bottleneck**, unless the two settings are equal, which turns the walk's adaptation off and holds its line flat.\n\n\u26a0\ufe0f **The line ends shortly after listing stops.** The gauge is written only as a listing page arrives, and the SDK clears it after each collection, so a server that is not listing shows no series rather than a zero.",
       "datasource": {
         "type": "prometheus",
         "uid": "usher-prometheus"
@@ -864,8 +864,8 @@
             "type": "prometheus",
             "uid": "usher-prometheus"
           },
-          "expr": "max by (source) (usher_source_listing_page_size_ratio)",
-          "legendFormat": "{{source}} \u00b7 page size",
+          "expr": "max by (source, listing) (usher_source_listing_page_size_ratio)",
+          "legendFormat": "{{source}} {{listing}}",
           "range": true,
           "instant": false
         }
@@ -924,6 +924,121 @@
           },
           "expr": "sum(usher_source_versions_fallbacks_total)",
           "legendFormat": "fallbacks",
+          "range": true,
+          "instant": false
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Sync age, by source and kind",
+      "description": "usher.sync.age, as usher_sync_age_seconds, labelled source and kind: the seconds since that source's newest completed presence pass or full walk, or since the source was added when it has neither. kind is presence. It is computed when it is read, so it keeps rising while no pass completes, and a healthy line is a sawtooth that drops back after every pass, every USHER_PRESENCE_PERIOD_HOURS (6 by default). **Sync stale pages when a line stays above 18 hours for 15 minutes.**\n\n**There is no series without the sync.presence job**, which runs with USHER_SCHEDULER_ENABLED=true or under usher schedule, and which USHER_PRESENCE_PERIOD_HOURS=0 turns off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "usher-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "usher-prometheus"
+          },
+          "expr": "max by (source, kind) (usher_sync_age_seconds)",
+          "legendFormat": "{{source}} {{kind}}",
+          "range": true,
+          "instant": false
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Sync repairs, by source and kind",
+      "description": "usher.sync.repairs, as usher_sync_repairs_total, labelled source and kind: what presence passes repaired over the last day, the drift push and deltas missed. kind is retracted for a row the source confirmed gone and Usher marked unavailable, created for a row a read stored where Usher held none, and restored for one Usher held unavailable. Every pass that records a run adds all three kinds, zeros included, so a flat zero means the passes are running and finding nothing to repair. **A line that climbs after every pass means something keeps missing changes**: read the push lane on panels 8 and 9.\n\n**There is no series until a source's first pass.** A pass run with usher sync --kind presence counts in its own process, so its lines disappear about five minutes after it ends, as panel 12's sweep lines do.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "usher-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "showPoints": "never",
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "usher-prometheus"
+          },
+          "expr": "sum by (source, kind) (increase(usher_sync_repairs_total[1d]))",
+          "legendFormat": "{{source}} {{kind}}",
           "range": true,
           "instant": false
         }

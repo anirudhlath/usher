@@ -10,6 +10,23 @@ Versioning is `0.x` while the wire contract may still move —
 
 ### Added
 
+- **`usher sync --kind presence` passes over each source.** It lists every id
+  the server serves, marks unavailable what the server confirms gone, and reads
+  what Usher does not hold. It needs a completed full walk, exits non-zero when
+  a pass fails or is skipped, and takes `--allow-full-retraction`.
+  `usher sync-status` now also lists the newest run of every kind.
+- **Presence passes run by themselves.** With `USHER_SCHEDULER_ENABLED=true`, or
+  under `usher schedule`, the `sync.presence` job passes over each source every
+  `USHER_PRESENCE_PERIOD_HOURS` (default 6; 0 turns it off). In the server and
+  bare `usher push` it also passes within an hour of a push connection, unless
+  `USHER_PUSH_GAP_CLOSE=never`; `usher schedule` runs no push lanes, so there it
+  runs by the period alone. Sync jobs run on a scheduler of their own, so a pass
+  never waits behind the neighbour rebuild.
+- The gauge `usher.sync.age` shows how long since each source's newest
+  completed presence pass or full walk, or since the source was added when it
+  has neither, and the counter `usher.sync.repairs` what the passes repaired.
+  Dashboard 3 draws both, and the alert `Sync stale` pages when that age stays
+  above 18 hours for 15 minutes.
 - A `seed_row` job builds one title's Because You Watched row. Reading the
   similar titles of an enriched title whose row is due queues it when
   `USHER_LLM_ENABLED=true`, and the title page waits for it for up to a minute.
@@ -29,9 +46,9 @@ Versioning is `0.x` while the wire contract may still move —
   equal to turn adaptation off. The gauge `usher.source.listing.page_size`
   shows the size, and every change logs one INFO line. Dashboard 3 draws the
   gauge.
-- The counter `usher.sync.retraction.checks` counts the items a sweep or a
-  push removal asked the server about, by `path` (`sweep` or `push`) and
-  `outcome` (`gone` or `served`). Dashboard 3 draws it.
+- The counter `usher.sync.retraction.checks` counts the items a sweep, a push
+  removal or a presence pass asked the server about, by `path` (`sweep`, `push`
+  or `presence`) and `outcome` (`gone` or `served`). Dashboard 3 draws it.
 - Listing requests to a source are capped at `USHER_SYNC_WALKERS` (default 4)
   and back off on their own: an outage or a 429 drops the cap to one,
   and every ten pages that succeed raise it by one. The gauge
@@ -87,6 +104,12 @@ Versioning is `0.x` while the wire contract may still move —
 
 ### Changed
 
+- **The scheduler's metric attribute `job` is now `scheduled_job`**, on
+  `usher.scheduler.job.duration`, `.failures` and `.due`. Prometheus overwrote
+  `job` with the scrape target's own, so two scheduled jobs could not be told
+  apart. A query or alert reading `job` off those series must read
+  `scheduled_job`.
+
 - **`GET /titles/{id}/similar` answers `{cards, source, building}`**: home cards
   from the title's stored Because You Watched row, or else its neighbours.
   `neighbors`, `score`, `computed_at` and `stale` are gone from the response.
@@ -121,7 +144,7 @@ Versioning is `0.x` while the wire contract may still move —
   confirms is applied however many items it names. Before, a removal
   changed nothing until a full walk. Items Emby still serves, which a library
   refresh also reports removed, are left alone. A removed season, folder or
-  library still waits for the next full walk's sweep.
+  library waits for the next presence pass.
 - **`USHER_SOURCE_PAGE_SIZE` defaults to 1,000, up from 200.** A page of 1,000
   costs a source little more than a page of 200, so a walk makes a fifth of the
   requests. A `.env` copied from an earlier `.env.example` still sets

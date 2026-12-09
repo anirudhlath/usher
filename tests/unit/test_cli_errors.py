@@ -822,6 +822,11 @@ def test_a_refused_sweep_is_reported_at_the_boundary_the_operator_actually_watch
         "the refusal is the one sync failure with an escape hatch, and nothing "
         "else in the output names it"
     )
+    assert (
+        "the availability sweep refused: if the removal was intended, "
+        "re-run with `usher sync --allow-full-retraction`"
+    ) in combined.splitlines(), "a walk's refusal names the whole-library walk, word for word"
+    assert "--kind presence" not in combined, "a walk's refusal never names the presence pass"
 
 
 def test_the_escape_hatch_is_offered_on_the_column_rather_than_on_the_message(

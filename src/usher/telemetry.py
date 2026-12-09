@@ -374,7 +374,39 @@ def register_scheduler_gauges(read: SchedulerReader) -> None:
 
 def _observe_job_due(options: CallbackOptions) -> Iterable[Observation]:
     return _scheduler.observe(
-        lambda readings: [Observation(due, {"job": job}) for job, due in readings.items()]
+        lambda readings: [Observation(due, {"scheduled_job": job}) for job, due in readings.items()]
+    )
+
+
+SyncAgeReader = Callable[[], Mapping[tuple[str, str], float]]
+
+_sync_age: _ReaderSlot[Mapping[tuple[str, str], float]] = _ReaderSlot()
+
+
+def register_sync_age_gauges(read: SyncAgeReader) -> None:
+    """PRD 10's `usher.sync.age`, per source and kind.
+
+    `read` answers `{(source, kind): seconds}` from a snapshot, computed when it is
+    read, so the age keeps rising when nothing refreshes it.
+    """
+    _sync_age.set(read)
+    metrics.get_meter("usher.sync").create_observable_gauge(
+        "usher.sync.age",
+        callbacks=[_observe_sync_age],
+        unit="s",
+        description=(
+            "Seconds since the newer of a source's last completed presence pass and full "
+            "walk, or since the source was added when it has neither, by kind"
+        ),
+    )
+
+
+def _observe_sync_age(options: CallbackOptions) -> Iterable[Observation]:
+    return _sync_age.observe(
+        lambda readings: [
+            Observation(age, {"source": source, "kind": kind})
+            for (source, kind), age in readings.items()
+        ]
     )
 
 

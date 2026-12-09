@@ -82,8 +82,8 @@ Derive counts (`alembic heads`, `docker compose config`), never quote them.
   sync-status` start the HTTP server. `argv or ["serve"]` still applies once
   `sys.argv[1:]` is empty, which the container's `CMD` depends on.
 - **`--source` is optional** — omitted, `sync` walks every *enabled* source and
-  skips one with a missing credential row. **`--kind` is `full` or `delta`
-  only** (`watch_state` is a lane `sync` runs after the item walk, not an
+  skips one with a missing credential row. **`--kind` is `full`, `delta` or
+  `presence`** (`watch_state` is a lane `sync` runs after the item walk, not an
   alternative), and **`--resolve` requires `--title`** or it blanks a link.
 - **`db.users.ensure_default_user` is deliberately not a repository port** — no
   service needs it, and an ABC plus a fake plus a contract suite for one

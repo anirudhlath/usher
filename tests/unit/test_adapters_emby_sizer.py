@@ -96,7 +96,7 @@ def test_the_last_climb_is_clamped_to_the_ceiling_and_holding_there_logs_nothing
     assert sizes == [2_000, 4_000, 8_000, 10_000, 10_000, 10_000]
     assert trials[3] == trials[4] == trials[5], "holding at the ceiling keeps its trial"
     assert lines[-1].rstrip("\n") == (
-        "Shared Emby's listing pages grow from 8,000 to 10,000 items "
+        "Shared Emby's items listing pages grow from 8,000 to 10,000 items "
         "(4,000 → 8,000 items/s a walker)"
     )
     assert len(lines) == 4
@@ -126,8 +126,8 @@ def test_it_reprobes_after_a_hundred_clean_hand_offs_and_climbs_again_if_the_dou
     assert sizes == [2_000, 4_000], "after the 99th hand-off, after the 100th"
     assert sizer.size == 8_000
     assert [line.rstrip("\n") for line in lines] == [
-        "Shared Emby's listing pages grow from 2,000 to 4,000 items (1,500 items/s a walker)",
-        "Shared Emby's listing pages grow from 4,000 to 8,000 items "
+        "Shared Emby's items listing pages grow from 2,000 to 4,000 items (1,500 items/s a walker)",
+        "Shared Emby's items listing pages grow from 4,000 to 8,000 items "
         "(1,500 → 1,800 items/s a walker)",
     ]
 
@@ -157,10 +157,11 @@ def test_failed_halves_it_never_below_the_floor_and_nothing_climbs_until_the_nex
         _measure(sizer, 50_000, 1.0, times=1, concurrency=1)
     assert sizer.size == 2_000
     assert [line.rstrip("\n") for line in lines] == [
-        "Shared Emby's listing pages drop from 8,000 to 4,000 items after a failed listing",
-        "Shared Emby's listing pages drop from 4,000 to 2,000 items after a failed listing",
-        "Shared Emby's listing pages drop from 2,000 to 1,000 items after a failed listing",
-        "Shared Emby's listing pages grow from 1,000 to 2,000 items (50,000 items/s a walker)",
+        "Shared Emby's items listing pages drop from 8,000 to 4,000 items after a failed listing",
+        "Shared Emby's items listing pages drop from 4,000 to 2,000 items after a failed listing",
+        "Shared Emby's items listing pages drop from 2,000 to 1,000 items after a failed listing",
+        "Shared Emby's items listing pages grow from 1,000 to 2,000 items "
+        "(50,000 items/s a walker)",
     ]
 
 
@@ -259,6 +260,18 @@ def test_a_non_positive_interval_is_ignored(seconds: float) -> None:
     assert sizer.size == 2_000
 
 
+def test_a_sizers_lines_name_their_listing() -> None:
+    """An id listing's lines say `ids`, so they never read as a walk's."""
+    sizer = PageSizer(1_000, 4_000, source=SOURCE_NAME, listing="ids")
+    with _info_lines() as lines:
+        climb(sizer, 4_000)
+        sizer.failed(sizer.trial)
+    logged = [line.rstrip("\n") for line in lines]
+    assert any(" grow from " in line for line in logged), "the premise: the sizer climbed"
+    assert any(" drop from " in line for line in logged), "the premise: a listing failed"
+    assert [line for line in logged if "Shared Emby's ids listing pages " not in line] == []
+
+
 def test_each_change_logs_one_line_naming_its_sizes_and_rates() -> None:
     sizer = _sizer()
     with _info_lines() as lines:
@@ -267,11 +280,12 @@ def test_each_change_logs_one_line_naming_its_sizes_and_rates() -> None:
         sizer.failed(sizer.trial)
         sizer.failed(sizer.trial)
     assert [line.rstrip("\n") for line in lines] == [
-        "Shared Emby's listing pages grow from 1,000 to 2,000 items (1,000 items/s a walker)",
-        "Shared Emby's listing pages grow from 2,000 to 4,000 items "
+        "Shared Emby's items listing pages grow from 1,000 to 2,000 items (1,000 items/s a walker)",
+        "Shared Emby's items listing pages grow from 2,000 to 4,000 items "
         "(1,000 → 1,500 items/s a walker)",
-        "Shared Emby's listing pages settle at 2,000 items: 4,000 gave 1,600 items/s against 1,500",
-        "Shared Emby's listing pages drop from 2,000 to 1,000 items after a failed listing",
+        "Shared Emby's items listing pages settle at 2,000 items: "
+        "4,000 gave 1,600 items/s against 1,500",
+        "Shared Emby's items listing pages drop from 2,000 to 1,000 items after a failed listing",
     ]
 
 
@@ -285,7 +299,17 @@ def test_only_report_writes_the_gauge_labelled_by_source() -> None:
     sizer.failed(sizer.trial)
     assert page_sizes(reader) == [], "a failure writes nothing"
     sizer.report()
-    assert page_sizes(reader) == [(4_000, {"source": SOURCE_NAME})]
+    assert page_sizes(reader) == [(4_000, {"source": SOURCE_NAME, "listing": "items"})]
+
+
+def test_a_sizer_labels_its_listing() -> None:
+    """The id listing's sizer says so, and a sizer that names no listing is a walk's."""
+    reader = InMemoryMetricReader()
+    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+    PageSizer(2, 8, source="A", listing="ids").report()
+    assert page_sizes(reader) == [(2, {"source": "A", "listing": "ids"})]
+    PageSizer(2, 8, source="A").report()
+    assert page_sizes(reader) == [(2, {"source": "A", "listing": "items"})]
 
 
 def test_each_gauge_read_returns_only_the_gauge_it_names() -> None:
@@ -301,7 +325,7 @@ def test_each_gauge_read_returns_only_the_gauge_it_names() -> None:
     labels = {"source": SOURCE_NAME}
     limit.succeeded()
     sizer.report()
-    assert page_sizes(reader) == [(1_000, labels)]
+    assert page_sizes(reader) == [(1_000, labels | {"listing": "items"})]
     limit.succeeded()
     sizer.report()
     assert gauge_readings(reader, "usher.source.listing.concurrency") == [(3, labels)]

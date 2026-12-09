@@ -32,6 +32,8 @@ from tests.fakes.emby_server import SERVER_VERSION, USER_ID, FakeEmbyServer
 from tests.fakes.push_connection import FakePushConnection, FakePushConnector
 from tests.fakes.slow_transport import SlowTransport
 from usher.adapters.emby.adapter import (
+    ID_PAGE_SIZE,
+    ID_PAGE_SIZE_MAX,
     IDS_PER_REQUEST,
     LIBRARY_SINCE_PARAM,
     MAX_PAGES,
@@ -188,10 +190,13 @@ def _recorded(
     page_size_max: int | None = None,
     unit_max_items: int = 100_000,
     clock: Callable[[], float] | None = None,
+    id_page_size: int | None = None,
+    id_page_size_max: int | None = None,
 ) -> tuple[EmbyAdapter, list[httpx.Request]]:
     """An adapter over `server`, and every request it sends, query included.
 
-    `page_size_max` and `clock` reach the constructor only when a case names them.
+    `page_size_max`, `clock` and the id listing's sizes reach the constructor only when a
+    case names them.
     """
     seen: list[httpx.Request] = []
 
@@ -206,7 +211,12 @@ def _recorded(
         client=client,
         page_size=page_size,
         unit_max_items=unit_max_items,
-        **_named(page_size_max=page_size_max, clock=clock),
+        **_named(
+            page_size_max=page_size_max,
+            clock=clock,
+            id_page_size=id_page_size,
+            id_page_size_max=id_page_size_max,
+        ),
     )
     return adapter, seen
 
@@ -2238,7 +2248,10 @@ async def test_each_listing_times_its_own_hand_offs(monkeypatch: pytest.MonkeyPa
     adapter = _adapter(server, page_size=2, clock=ticking())
     calls = _hand_offs(monkeypatch, adapter)
     query = _listing_query(LIBRARY_SINCE_PARAM, None)
-    listings = [adapter._pages(query, start_index=0), adapter._pages(query, start_index=0)]
+    listings = [
+        adapter._pages(query, start_index=0, sizer=adapter._sizer),
+        adapter._pages(query, start_index=0, sizer=adapter._sizer),
+    ]
     pages = dict.fromkeys(listings, 0)
     try:
         live = list(listings)
@@ -2294,20 +2307,149 @@ async def test_the_gauge_reads_the_size_after_a_listing_page_and_an_adapter_that
         _ = [item async for item in listing.list_items()]
     finally:
         await listing.aclose()
-    assert page_sizes(reader) == [(8, {"source": SOURCE.name})]
+    assert page_sizes(reader) == [(8, {"source": SOURCE.name, "listing": "items"})]
     climbing_server = FakeEmbyServer()
     for item in _dated(60):
         climbing_server.add_item(item, T0)
     climbing = _adapter(climbing_server, page_size=2, page_size_max=8, clock=ticking())
-    pages = climbing._pages(_listing_query(LIBRARY_SINCE_PARAM, None), start_index=0)
+    pages = climbing._pages(
+        _listing_query(LIBRARY_SINCE_PARAM, None), start_index=0, sizer=climbing._sizer
+    )
     try:
         await anext(pages)
-        assert page_sizes(reader) == [(2, {"source": SOURCE.name})]
+        assert page_sizes(reader) == [(2, {"source": SOURCE.name, "listing": "items"})]
         _ = [page async for page in pages]
     finally:
         await pages.aclose()
         await climbing.aclose()
-    assert page_sizes(reader) == [(8, {"source": SOURCE.name})]
+    assert page_sizes(reader) == [(8, {"source": SOURCE.name, "listing": "items"})]
+
+
+# --- list_ids --------------------------------------------------------
+
+
+async def _listed_ids(
+    adapter: EmbyAdapter, reader: InMemoryMetricReader | None = None
+) -> tuple[list[list[str]], list[tuple[float, dict[str, str]]]]:
+    """Every page `adapter.list_ids()` yields, and the gauge readings collected after each."""
+    pages: list[list[str]] = []
+    readings: list[tuple[float, dict[str, str]]] = []
+    try:
+        async with aclosing(adapter.list_ids()) as listing:
+            async for page in listing:
+                pages.append(page)
+                if reader is not None:
+                    readings.extend(page_sizes(reader))
+    finally:
+        await adapter.aclose()
+    return pages, readings
+
+
+async def test_list_ids_asks_for_no_description() -> None:
+    """Only `DateCreated`, which paging judges a moved page by; the rest is the walk's query.
+
+    Seven items over pages of two, so the later requests are seen too.
+    """
+    server = FakeEmbyServer()
+    for item in _dated(7):
+        server.add_item(item, T0)
+    adapter, seen = _recorded(server, id_page_size=2, id_page_size_max=2)
+    await _listed_ids(adapter)
+    walker, walked = _recorded(server)
+    try:
+        _ = [item async for item in walker.list_items()]
+    finally:
+        await walker.aclose()
+    walk = _listings(walked)[0].url.params
+    requests = _listings(seen)
+    assert len(requests) >= 2, "the premise: the id listing took more than one request"
+    for request in requests:
+        params = request.url.params
+        assert params["Fields"] == "DateCreated"
+        assert params["EnableUserData"] == "false"
+        assert params["EnableImages"] == "false"
+        for name in ("SortBy", "SortOrder", "Recursive", "IncludeItemTypes"):
+            assert params[name] == walk[name], name
+    counted = [request.url.params["EnableTotalRecordCount"] for request in requests]
+    assert counted == ["true"] + ["false"] * (len(requests) - 1)
+
+
+async def test_list_ids_climbs_its_own_page_size_and_stops_at_its_ceiling() -> None:
+    reader = InMemoryMetricReader()
+    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+    server = FakeEmbyServer()
+    for item in _dated(60):
+        server.add_item(item, T0)
+    adapter, seen = _recorded(server, id_page_size=2, id_page_size_max=8, clock=ticking())
+    _, readings = await _listed_ids(adapter, reader)
+    limits = [int(request.url.params["Limit"]) for request in _listings(seen)]
+    assert limits[0] == 2
+    assert 8 in limits
+    assert max(limits) == 8
+    ids = [value for value, labels in readings if labels.get("listing") == "ids"]
+    assert 8.0 in ids
+
+
+async def test_list_ids_leaves_the_walks_page_size_alone() -> None:
+    """The id listing climbs a sizer of its own: the walk's writes nothing and stays put."""
+    reader = InMemoryMetricReader()
+    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+    server = FakeEmbyServer()
+    for item in _dated(60):
+        server.add_item(item, T0)
+    adapter, seen = _recorded(
+        server,
+        page_size=2,
+        page_size_max=8,
+        id_page_size=2,
+        id_page_size_max=8,
+        clock=ticking(),
+    )
+    try:
+        async with aclosing(adapter.list_ids()) as listing:
+            readings: list[tuple[float, dict[str, str]]] = []
+            async for _ in listing:
+                readings.extend(page_sizes(reader))
+        assert len({value for value, _ in readings}) >= 2, "the premise: the size moved"
+        assert {labels.get("listing") for _, labels in readings} == {"ids"}
+        before = len(_listings(seen))
+        _ = [item async for item in adapter.list_items()]
+    finally:
+        await adapter.aclose()
+    assert _listings(seen)[before].url.params["Limit"] == "2"
+
+
+async def test_the_id_listing_defaults_are_ten_thousand_climbing_to_fifty_thousand() -> None:
+    assert ID_PAGE_SIZE == 10_000
+    assert ID_PAGE_SIZE_MAX == 50_000
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        authenticated = _authenticated(request)
+        if authenticated is not None:
+            return authenticated
+        captured.append(request)
+        return httpx.Response(200, json={"Items": [], "TotalRecordCount": 0})
+
+    await _listed_ids(_on(handler))
+    assert captured[0].url.params["Limit"] == "10000"
+
+
+@pytest.mark.parametrize(
+    "rendered", [{}, {"Id": 123}, {"Id": ""}], ids=["missing", "not-a-str", "empty"]
+)
+async def test_an_id_listing_entry_with_no_id_is_malformed(rendered: dict[str, Any]) -> None:
+    """An id listing that skipped it would read a served item as gone."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        authenticated = _authenticated(request)
+        if authenticated is not None:
+            return authenticated
+        entry = {"Type": "Movie", "Name": "Nameless", "DateCreated": "2026-07-20T12:00:00Z"}
+        return httpx.Response(200, json={"Items": [entry | rendered], "TotalRecordCount": 1})
+
+    with pytest.raises(PortDataMalformed, match="no Id"):
+        await _listed_ids(_on(handler))
 
 
 # --- get_item --------------------------------------------------------
@@ -4269,6 +4411,7 @@ async def test_a_page_judged_moved_is_never_yielded_by_the_listing() -> None:
     listing = adapter._pages(
         _unit_query(LibraryUnit(WalkStage.TITLES, view)),
         start_index=150,
+        sizer=adapter._sizer,
         after=int(_created_key(199)),
     )
     try:

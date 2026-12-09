@@ -68,6 +68,7 @@ from usher.domain.bootstrap import BootstrapPhase, ImportRun, ImportRunStatus
 from usher.domain.enums import TitleKind
 from usher.domain.jobs import JobKind
 from usher.domain.source import Source
+from usher.domain.sync import SyncRunKind
 from usher.domain.watch import User
 from usher.ports.bulk import GenomeVector, ImdbAka, ImdbCreditNames, ImdbTitle
 from usher.ports.credentials import CredentialStore
@@ -133,6 +134,8 @@ from usher.services.jobs import (
     JobWorker,
 )
 from usher.services.matching import MatchService
+from usher.services.presence import GapCloser, PresencePass
+from usher.services.presence_job import PresenceJob, PresenceScope, PresenceUnit
 from usher.services.push import PushApplyService
 from usher.services.query_expansion import QueryExpansionService
 from usher.services.reconcile import ReconcileService
@@ -154,7 +157,12 @@ from usher.services.similar import (
 )
 from usher.services.taste import TasteService
 from usher.services.watch_sync import WatchStateSyncService
-from usher.telemetry import QueueSnapshot, SearchSnapshot
+from usher.telemetry import (
+    QueueSnapshot,
+    SearchSnapshot,
+    register_scheduler_gauges,
+    register_sync_age_gauges,
+)
 
 # What a caller is told when a source's credential row has gone missing.
 # One string rather than one per root: `usher sync` prints it, the lane
@@ -203,9 +211,9 @@ class Pipeline:
     port does not have. (`usher.cli._Pipeline` claimed exactly this in its
     docstring and annotated the concrete classes; the claim is true here.)
 
-    `commit` is the session's own, carried alongside the repositories
-    because every service that writes takes one and a caller that had to
-    keep the session to hand would be holding two halves of one thing.
+    `commit` and `rollback` are the session's own, carried alongside the
+    repositories because every service that writes takes one and a caller that
+    had to keep the session to hand would be holding two halves of one thing.
     """
 
     sources: SourceRepository
@@ -272,6 +280,7 @@ class Pipeline:
     row_provider_settings: RowProviderSettingsRepository
     events: EventPublisher
     commit: Callable[[], Awaitable[None]]
+    rollback: Callable[[], Awaitable[None]]
 
 
 def source_gates(settings: Settings) -> SourceGateRegistry:
@@ -474,6 +483,7 @@ def build_pipeline(
         ),
         events=publisher,
         commit=session.commit,
+        rollback=session.rollback,
     )
 
 
@@ -592,6 +602,114 @@ def build_push_applier(
         media_items=pipeline.media_items,
         cache=cache,
         max_items_per_event=settings.push_max_items_per_event,
+    )
+
+
+async def close_gap(
+    work: UnitOfWork,
+    settings: Settings,
+    source: Source,
+    adapter: SourceAdapter,
+    *,
+    user_id: Callable[[], Awaitable[uuid.UUID]],
+    for_pass: bool = False,
+) -> None:
+    """PRD 03's reconnect delta: the item lane, then the watch lane.
+
+    `for_pass` says a presence pass is the caller, which only changes the line logged
+    under `USHER_PUSH_GAP_CLOSE=never`.
+    """
+    if settings.push_gap_close == "never":
+        # Before the unit of work: there is nothing to ask a database.
+        if for_pass:
+            logger.info(
+                "not closing {source}'s gap before its presence pass: "
+                "USHER_PUSH_GAP_CLOSE=never, so what changed since the last delta waits "
+                "for a delta or a full walk",
+                source=source.name,
+            )
+            return
+        logger.info(
+            "not closing {source}'s push gap: USHER_PUSH_GAP_CLOSE=never, so anything "
+            "that changed while the channel was down waits for the next `usher sync`",
+            source=source.name,
+        )
+        return
+    async with work() as pipeline:
+        # The walk's own question, asked by the walk's own method, so the size this
+        # logs and the size it then performs cannot disagree, and one reader of
+        # `None` is shared with `reconcile()` instead of two.
+        cursor = await pipeline.reconcile.cursor_for(source, SyncRunKind.DELTA)
+        if cursor is None:
+            # The source's **name**, never its base URL and never anything from
+            # its credential row -- PRD 08's credentials-are-never-logged rule.
+            if settings.push_gap_close == "cursored":
+                logger.warning(
+                    "not closing {source}'s push gap: no item sync has ever completed "
+                    "for this source, so the reconnect delta would walk its entire "
+                    'library rather than a gap. Run `usher sync --source "{source}"` '
+                    "when you are ready for that walk, or set "
+                    "USHER_PUSH_GAP_CLOSE=always to have this lane do it unasked",
+                    source=source.name,
+                )
+                return
+            logger.warning(
+                "closing {source}'s push gap by walking its entire library: no item "
+                "sync has ever completed for this source, so this delta has no cursor "
+                "and reads every item the source has. USHER_PUSH_GAP_CLOSE=cursored "
+                "refuses this and leaves the first walk to `usher sync`",
+                source=source.name,
+            )
+        else:
+            logger.info(
+                "closing {source}'s push gap: a delta walk of everything changed since {since}",
+                source=source.name,
+                since=cursor.isoformat(),
+            )
+        await pipeline.reconcile.reconcile(
+            source,
+            SyncRunKind.DELTA,
+            adapter,
+            max_items=settings.push_gap_max_items,
+            # One stream, even unbounded and with no cursor: PRD 03 keeps the
+            # gap-closer off the planned walk.
+            plan=False,
+        )
+        # Unconditionally, after a bounded item walk as much as a whole one.
+        # `reconcile` never raises here: with `plan=False` it claims no run, so
+        # nothing refuses it. A truncated walk arrives as a returned `FAILED` run
+        # rather than as control flow, and the watch lane must still run -- a
+        # different lane with a different cursor.
+        await pipeline.watch.sync(source, adapter, user_id=await user_id())
+
+
+def build_presence_pass(
+    pipeline: Pipeline,
+    settings: Settings,
+    events: EventPublisher,
+    *,
+    close_gap: GapCloser,
+    max_retract_fraction: float | None = None,
+) -> PresencePass:
+    """One presence pass over `pipeline`'s session, publishing to `events`.
+
+    `max_retract_fraction` overrides `USHER_SYNC_MAX_RETRACT_FRACTION`, and the pass
+    reads at most `USHER_PUSH_GAP_MAX_ITEMS` ids it lacks.
+    """
+    return PresencePass(
+        runs=pipeline.runs,
+        media_items=pipeline.media_items,
+        ingest=pipeline.ingest,
+        events=events,
+        commit=pipeline.commit,
+        rollback=pipeline.rollback,
+        close_gap=close_gap,
+        max_retract_fraction=(
+            settings.sync_max_retract_fraction
+            if max_retract_fraction is None
+            else max_retract_fraction
+        ),
+        max_items=settings.push_gap_max_items,
     )
 
 
@@ -886,6 +1004,70 @@ def build_scheduler(
                 )
             )
     return scheduler
+
+
+def presence_scope(
+    work: UnitOfWork,
+    settings: Settings,
+    events: EventPublisher,
+    *,
+    user_id: Callable[[], Awaitable[uuid.UUID]],
+) -> PresenceScope:
+    """One unit of work per use, holding what one presence pass over a source needs.
+
+    The pass commits itself, so the scope commits nothing.
+    """
+
+    @asynccontextmanager
+    async def open() -> AsyncIterator[PresenceUnit]:
+        async with work() as pipeline:
+            yield PresenceUnit(
+                sources=pipeline.sources.list_all,
+                runs=pipeline.runs,
+                open_adapter=lambda source: open_adapter(pipeline, source),
+                pass_over=build_presence_pass(
+                    pipeline,
+                    settings,
+                    events,
+                    close_gap=lambda s, a: close_gap(
+                        work, settings, s, a, user_id=user_id, for_pass=True
+                    ),
+                ).run,
+            )
+
+    return open
+
+
+def build_sync_scheduler(
+    settings: Settings,
+    *,
+    work: UnitOfWork,
+    events: EventPublisher,
+    user_id: Callable[[], Awaitable[uuid.UUID]],
+) -> tuple[Scheduler, PresenceJob | None]:
+    """The sync lane's scheduler, and its presence job when `USHER_PRESENCE_PERIOD_HOURS` > 0.
+
+    Returned beside the scheduler so a connection can `ask` it and the age gauge can read it.
+    """
+    scheduler = Scheduler(tick_seconds=settings.scheduler_tick_seconds, lane="scheduler.sync")
+    if settings.presence_period_hours <= 0:
+        return scheduler, None
+    job = PresenceJob(
+        presence_scope(work, settings, events, user_id=user_id),
+        period=timedelta(hours=settings.presence_period_hours),
+        now=lambda: datetime.now(UTC),
+    )
+    scheduler.register(job)
+    return scheduler, job
+
+
+def register_schedulers_gauges(
+    general: Scheduler, sync: Scheduler, job: PresenceJob | None
+) -> None:
+    """The due gauge over both schedulers, and the age gauge when there is a presence job."""
+    register_scheduler_gauges(lambda: {**general.read(), **sync.read()})
+    if job is not None:
+        register_sync_age_gauges(job.ages)
 
 
 def _worker_handlers(

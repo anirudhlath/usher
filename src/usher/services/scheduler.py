@@ -65,8 +65,12 @@ class Scheduler:
         *,
         tick_seconds: float,
         now: Callable[[], datetime] = _utc_now,
+        lane: str = "scheduler",
     ) -> None:
         self._tick_seconds = tick_seconds
+        # The task's name is `usher.lane.<lane>`, so two schedulers in one process
+        # are told apart in a task dump.
+        self._lane = lane
         # Injected only so a case can decide what "now" is without waiting for
         # it. Nothing in `src/` passes this -- and without it, "a job whose
         # period has not elapsed is not run" is a property no case could
@@ -148,7 +152,7 @@ class Scheduler:
         reads as a mistake -- `LaneSupervisor.start`'s own reasoning.
         """
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.run(), name="usher.lane.scheduler")
+            self._task = asyncio.create_task(self.run(), name=f"usher.lane.{self._lane}")
 
     async def stop(self) -> None:
         """Cancel the loop and await it.
@@ -203,8 +207,9 @@ class Scheduler:
                 # state of a deployment that turned the scheduler on before
                 # anything registered a job, and it is legal.
                 logger.info(
-                    "the scheduler is running with no registered jobs, so a tick does "
-                    "nothing; this is said once per process rather than once per tick"
+                    "the scheduler {lane} is running with no registered jobs, so a tick "
+                    "does nothing; this is said once per process rather than once per tick",
+                    lane=self._lane,
                 )
                 self._said_empty = True
             return 0
@@ -237,7 +242,7 @@ class Scheduler:
             # Not a run, so it is a failure of the job either way: a scheduler
             # that ran a multi-hour batch because a read did not answer is
             # worse than one that skipped a period.
-            _job_failures.add(1, {"job": job.name})
+            _job_failures.add(1, {"scheduled_job": job.name})
             logger.exception(
                 "the scheduled job {job} could not say when it was last done, so it was "
                 "not run this tick: {error}",
@@ -285,7 +290,7 @@ class Scheduler:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _job_failures.add(1, {"job": job.name})
+            _job_failures.add(1, {"scheduled_job": job.name})
             logger.exception(
                 "the scheduled job {job} failed; the scheduler carried on and will offer "
                 "it again next tick: {error}",
@@ -299,7 +304,7 @@ class Scheduler:
             # the duration of. A refusal is the one thing not timed at all --
             # see `JobOutcome`.
             if outcome is not JobOutcome.DECLINED:
-                _job_duration.record(time.perf_counter() - started, {"job": job.name})
+                _job_duration.record(time.perf_counter() - started, {"scheduled_job": job.name})
         if outcome is JobOutcome.DECLINED:
             logger.info(
                 "the scheduled job {job} declined to run, so it is spaced out rather than "

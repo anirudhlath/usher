@@ -111,7 +111,7 @@ control that does nothing.
 
 ### Metrics — OpenTelemetry → Prometheus
 
-**Every row is emitted today. 48 rows: 47 instruments Usher declares, plus one
+**Every row is emitted today. 50 rows: 49 instruments Usher declares, plus one
 `FastAPIInstrumentor` supplies.**
 
 | Metric | Type | Labels | Emitted |
@@ -136,12 +136,14 @@ control that does nothing.
 | `usher.sync.retraction.fraction` | histogram | source, outcome | ✅ M10 |
 | `usher.sync.retraction.checks` | counter | source, path, outcome | ✅ confirmed retraction |
 | `usher.sync.unit.duration` | histogram | source, stage | ✅ fast first sync |
+| `usher.sync.repairs` | counter | source, kind | ✅ presence pass |
+| `usher.sync.age` | gauge | source, kind | ✅ presence pass |
 | `usher.watch_state.run.duration` | histogram | source, status | ✅ M4 |
 | `usher.watch_state.backfilled` | counter | source | ✅ M4 |
 | `usher.source.request.duration` | histogram | source, op | ✅ M3 |
 | `usher.source.throttle.wait` | histogram | source | ✅ M10 |
 | `usher.source.listing.concurrency` | gauge | source | ✅ fast first sync |
-| `usher.source.listing.page_size` | gauge | source | ✅ adaptive page size |
+| `usher.source.listing.page_size` | gauge | source, listing | ✅ adaptive page size |
 | `usher.source.push.connected` | gauge | source | ✅ M5 |
 | `usher.source.push.reconnects` | counter | source | ✅ M5 |
 | `usher.source.push.events` | counter | source, kind | ✅ M5 |
@@ -161,9 +163,9 @@ control that does nothing.
 | `usher.bootstrap.batch.duration` | histogram | dataset | ✅ M2 |
 | `usher.bootstrap.phase.duration` | histogram | dataset | ✅ M2 |
 | `usher.bootstrap.failures` | counter | dataset, kind | ✅ M2 |
-| `usher.scheduler.job.duration` | histogram | job | ✅ M10 |
-| `usher.scheduler.job.failures` | counter | job | ✅ M10 |
-| `usher.scheduler.job.due` | gauge | job | ✅ M10 |
+| `usher.scheduler.job.duration` | histogram | scheduled_job | ✅ M10 |
+| `usher.scheduler.job.failures` | counter | scheduled_job | ✅ M10 |
+| `usher.scheduler.job.due` | gauge | scheduled_job | ✅ M10 |
 
 **`usher.source.listing.concurrency` is written after every listing page**, by
 the adapter that sent it, so an adapter that never lists leaves no reading. A
@@ -174,23 +176,46 @@ series.
 
 **`usher.source.listing.page_size` is written each time a listing page
 arrives**, by the adapter that asked for it, so an adapter that never lists
-leaves no reading. A source's series ends shortly after its listing stops. It
-reads the size that adapter's next listing request asks for, which moves
-between `USHER_SOURCE_PAGE_SIZE` and
-`USHER_SOURCE_PAGE_SIZE_MAX`: it starts at the first, doubles while a doubling
-hands the writer at least 10% more items a second per walker, settles a step
-back when one does not and tries again after 100 pages, and halves when a
-listing page fails as unreachable
-([03](03-sources-and-sync.md#walking-the-library)). Every change also logs one
-INFO line naming the source and the sizes it moved between.
+leaves no reading. A series ends shortly after its listing stops. It reads the
+size that adapter's next request of that listing asks for. `listing` is `items`
+for the walks, whose size moves between `USHER_SOURCE_PAGE_SIZE` and
+`USHER_SOURCE_PAGE_SIZE_MAX`, and `ids` for the presence pass's id listing,
+whose size moves between 10,000 and 50,000. Either starts at its lower bound,
+doubles while a doubling hands the writer at least 10% more items a second per
+walker, settles a step back when one does not and tries again after 100 pages,
+and halves when a listing page fails as unreachable, never below its lower
+bound ([03](03-sources-and-sync.md#walking-the-library)). Every change also
+logs one INFO line naming the source, the listing and the sizes it moved
+between.
 
 **`usher.sync.unit.duration` is seconds per unit of a whole-library walk**,
 from the moment a walker claims the unit to the unit's last commit, recorded
 once for each unit that completes; a unit that fails records nothing. `stage` is
 `seed`, `titles` or `episodes`.
 
-**The three scheduler rows.** `job` is the scheduled job's name, which is
-stable.
+**`usher.sync.repairs` counts what a presence pass repaired**: `kind` is
+`retracted`, `created` or `restored`, the drift push and deltas missed. A row a
+read stores counts as `restored` when Usher held it unavailable at the pass's
+compare and as `created` when Usher held no row for it, so a row a push event
+stores between the compare and the read is still counted. Every pass that
+records a run adds all three kinds, zeros included, whether it completed or
+failed, so each series exists from a source's first pass. A cancelled pass adds
+the repairs it had committed.
+
+**`usher.sync.age` is the seconds since a source's newest completed presence
+pass or full walk**, or since the source was added when it has neither. It is
+computed when it is read, so it keeps rising if the scheduler's ticks stop.
+`kind` is `presence`.
+
+**`usher.sync.retraction.checks` counts each id asked of a source before a
+retraction**: `path` is `sweep` for a full walk's sweep, `push` for a push
+removal and `presence` for a presence pass, and `outcome` is `gone` or `served`.
+A pass asks about every candidate on every pass, so its `served` count is large.
+
+**The three scheduler rows.** `scheduled_job` is the scheduled job's name,
+which is stable. It is not `job` because Prometheus overwrites a `job`
+attribute with the scrape target's own `job`, so two jobs could not be told
+apart.
 
 - `usher.scheduler.job.duration` is **seconds**, and records on a failed run
   too.
@@ -370,13 +395,15 @@ anything" · Emby request latency · TMDb requests/sec against the
 `USHER_TMDB_REQUESTS_PER_SECOND` ceiling, with 429 count · **whole-library
 walks: the listing limit and the mean unit duration, by stage** · **listing
 page size, by source** · **retraction checks, by path and outcome** · **version
-fallbacks**.
+fallbacks** · **sync age and repairs, by source and kind**.
 
-✅ **Every panel here is backed by real data as of M9, the whole-library walk
-panel as of the fast first sync's acceptance walk, the retraction-checks panel
-as of confirmed retraction's acceptance, the listing-page-size panel as of
-adaptive page size's acceptance walk, and the version-fallbacks panel as of
-every version playable's acceptance.**
+✅ **Every panel here but the two sync panels is backed by real data as of M9,
+the whole-library walk panel as of the fast first sync's acceptance walk, the
+retraction-checks panel as of confirmed retraction's acceptance, the
+listing-page-size panel as of adaptive page size's acceptance walk, and the
+version-fallbacks panel as of every version playable's acceptance.** ⏳ The
+sync-age and sync-repairs panels are unread until the presence pass's
+acceptance.
 ⚠️ A panel that drains the whole unmatched queue should page with the keyset
 cursor; the `OFFSET` form is quadratic in queue depth.
 
@@ -523,3 +550,4 @@ repository; the stack that renders them is infrastructure.
 | Provider degraded | TMDb 429 or 5xx rate above threshold |
 | Disk projection | Postgres or image cache on track to fill within 14 days |
 | Cost anomaly | Daily LLM spend > 3× trailing 7-day median |
+| Sync stale | `sync.age` above 18 h for 15 min |

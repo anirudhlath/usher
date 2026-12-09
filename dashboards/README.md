@@ -786,7 +786,7 @@ renderer.
 
 # Dashboard 3 — Pipeline
 
-Fourteen panels, and the mixed one: Prometheus for rates and depths, Postgres
+Sixteen panels, and the mixed one: Prometheus for rates and depths, Postgres
 for the queue's and the reconciler's own breakdowns. Dashboard 1's principle
 ("the catalog *is* the record") does not decide this dashboard on its own,
 because half of what a pipeline does leaves no row behind — a completed job is
@@ -1261,6 +1261,11 @@ unit per walk, so its series is always `NaN`. The episodes line starts at
 sum by (path, outcome) (usher_sync_retraction_checks_total)
 ```
 
+`path` is `sweep` for a full walk's sweep, `push` for a push removal and
+`presence` for a presence pass. **A pass asks about every candidate on every
+pass**, the rows its source no longer lists, which includes the versions the
+listing hides, so its `served` count is large and its lines dominate the panel.
+
 **Returned** 3 frames over each of confirmed retraction's two acceptance walks.
 For the first, 2026-10-14 03:53–05:01 UTC, `sweep`/`gone` read **10,743** and
 `sweep`/`served` **65**, with `push`/`gone` at 1 to 3 beside them. For the
@@ -1281,22 +1286,25 @@ process has its own series. To count across them, sum each process's
 `timeseries`, Prometheus, beside panel 11.
 
 ```
-max by (source) (usher_source_listing_page_size_ratio)
+max by (source, listing) (usher_source_listing_page_size_ratio)
 ```
 
-`usher.source.listing.page_size`, labelled `source`: the items that source's
-adapter asks for in its next listing request. It starts at
-`USHER_SOURCE_PAGE_SIZE` and moves up to `USHER_SOURCE_PAGE_SIZE_MAX`, doubling
-while a doubling hands the writer at least 10% more items a second per walker,
-and settles a step back after the first doubling that does not. A listing page
-that fails as unreachable halves it, never below `USHER_SOURCE_PAGE_SIZE`, and
-settles it there, and a 429 leaves it alone. A size settled below
-`USHER_SOURCE_PAGE_SIZE_MAX` tries the next doubling again after 100 more
-pages. **A line pinned at `USHER_SOURCE_PAGE_SIZE_MAX` usually means fetching
-is still the bottleneck**, unless the two settings are equal, which turns
-adaptation off and holds the line flat. **The line ends shortly after listing
-stops**, because only a listing page writes the gauge and the SDK clears it
-after each collection.
+`usher.source.listing.page_size`, labelled `source` and `listing`: the items
+that source's adapter asks for in its next request of that listing. `listing`
+is `items` for the walks and `ids` for the presence pass's id listing. A walk's
+size starts at `USHER_SOURCE_PAGE_SIZE` and moves up to
+`USHER_SOURCE_PAGE_SIZE_MAX`; the id listing's starts at 10,000 and moves up to
+50,000, which no setting changes. Either doubles while a doubling hands the
+writer at least 10% more items a second per walker, and settles a step back
+after the first doubling that does not. A listing page that fails as
+unreachable halves it, never below where it started, and settles it there, and
+a 429 leaves it alone. A size settled below its ceiling tries the next doubling
+again after 100 more pages. **An `items` line pinned at
+`USHER_SOURCE_PAGE_SIZE_MAX` usually means fetching is still the bottleneck**,
+unless the two settings are equal, which turns the walk's adaptation off and
+holds its line flat. **The line ends shortly after listing stops**, because
+only a listing page writes the gauge and the SDK clears it after each
+collection.
 
 **Returned** 1 frame over adaptive page size's acceptance walk, 2026-10-24
 22:20–22:30 UTC, read at 30 s steps: **1,000** to 22:23:21, **8,000** at
@@ -1337,6 +1345,50 @@ playable's acceptance walk and its 233 `/play` requests; the exporter was alive
 across that window. That is the healthy reading, so the statement above that a
 walk's count disappears stays an inference from panel 12: no fallback has
 happened to test it.
+
+### 15 — Sync age, by source and kind
+
+`timeseries`, Prometheus, unit `s`, below panel 12.
+
+```
+max by (source, kind) (usher_sync_age_seconds)
+```
+
+`usher.sync.age`, labelled `source` and `kind`: the seconds since that source's
+newest completed presence pass or full walk, or since the source was added when
+it has neither. `kind` is `presence`. It is computed when it is read, so it
+keeps rising while no pass completes, and a healthy line is a sawtooth that
+drops back after every pass, every `USHER_PRESENCE_PERIOD_HOURS` (6 by
+default). **Sync stale pages when a line stays above 18 hours for 15
+minutes.** There is no series without the `sync.presence` job, which runs with
+`USHER_SCHEDULER_ENABLED=true` or under `usher schedule`, and which
+`USHER_PRESENCE_PERIOD_HOURS=0` turns off.
+
+**Not yet read against real data**: the panel waits on the presence pass's
+acceptance.
+
+### 16 — Sync repairs, by source and kind
+
+`timeseries`, Prometheus, beside panel 15.
+
+```
+sum by (source, kind) (increase(usher_sync_repairs_total[1d]))
+```
+
+`usher.sync.repairs`, labelled `source` and `kind`: what presence passes
+repaired over the last day, the drift push and deltas missed. `kind` is
+`retracted` for a row the source confirmed gone and Usher marked unavailable,
+`created` for a row a read stored where Usher held none, and `restored` for one
+Usher held unavailable. Every pass that records a run adds all three kinds,
+zeros included, so a flat zero means the passes are running and finding
+nothing to repair, and `increase()` reads a source's first repair. **A line
+that climbs after every pass means something keeps missing changes**: read the
+push lane on panels 8 and 9. A pass run with `usher sync --kind presence`
+counts in its own process, so its lines disappear about five minutes after it
+ends, as panel 12's sweep lines do (#104).
+
+**Not yet read against real data**: the panel waits on the presence pass's
+acceptance.
 
 ## ⚠️ Three Dashboard 3 panels plot a mean, not a quantile, and the reason is an instrument
 
@@ -1438,18 +1490,19 @@ becomes how every later panel escapes the check.
 
 # Alerts — `alerts/usher.yml` and `alerts/grafana/usher.yml`
 
-PRD 10's `## Alerts` table names seven rules. **All seven are here, in two files
-and two engines, as eight rules.** Six are Prometheus rules in
+PRD 10's `## Alerts` table names eight alerts. **All eight are here, in two files
+and two engines, as ten rules.** Eight are Prometheus rules in
 `alerts/usher.yml` — **Ingest stalled**, **Jobs parking** and **Push down** from
-D11, **Enrichment SLA missed** and **Provider degraded** from D12, and **Disk
-projection**'s two halves from D13. Two are Grafana-managed Postgres rules in
-`alerts/grafana/usher.yml` — **Cost anomaly**, which has no series to name at
-all, and *Disk projection*'s **database-growth** half, which has an exact query
-and no metric. Nothing is owed any more; `tests/unit/test_alerts.py` held that
-debt as an `xfail(strict=True)` naming which task owed which, and **D13 removed
-the marker** rather than leaving it to XPASS-strict — which is the failure a
-strict xfail is for, and the mechanism that made the last task come back and
-close the ledger.
+D11, **Enrichment SLA missed** and **Provider degraded** from D12, **Disk
+projection**'s two halves from D13, and **Sync stale** from the presence pass.
+Two are Grafana-managed Postgres rules in `alerts/grafana/usher.yml` — **Cost
+anomaly**, which has no series to name at all, and *Disk projection*'s
+**database-growth** half, which has an exact query and no metric. Nothing is
+owed any more; `tests/unit/test_alerts.py` held that debt as an
+`xfail(strict=True)` naming which task owed which, and **D13 removed the
+marker** rather than leaving it to XPASS-strict — which is the failure a strict
+xfail is for, and the mechanism that made the last task come back and close the
+ledger.
 
 ⚠️ **D14 was told to be that day and was not.** Its acceptance reads *"D11's
 bidirectional name check is now green, seven rules against PRD 10's seven
