@@ -114,7 +114,8 @@ ID_PAGE_SIZE_MAX: Final = 50_000
 
 # A by-id read is held up only while a listing request is in flight, and a listing
 # request costs the source about the same whatever its size, so an id listing rests
-# after each page rather than asking for smaller ones.
+# after each page rather than asking for smaller ones. Past the cap a rest stops
+# growing with the page, which flatters a larger page to the sizer.
 ID_PAGE_REST: Final = 2.0
 ID_PAGE_REST_MAX: Final = 60.0
 
@@ -576,7 +577,9 @@ class EmbyAdapter(SourceAdapter):
         """One page's request, sent once `wait` has passed and awaited when the walk reaches it.
 
         The task's result is the page and, when `timed`, how long its request took on the
-        adapter's clock, its wait excluded; otherwise 0.
+        adapter's clock, otherwise 0: from the task starting its request, after its wait,
+        to its answer, so any wait for a listing slot and any retries inside the page
+        count too.
         """
         params = {
             **query,

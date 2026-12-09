@@ -209,22 +209,22 @@ def _recorded(
         return server.handle(request)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url=SOURCE.base_url)
-    timing: dict[str, Any] = {}
+    options: dict[str, Any] = {}
     if waits is not None:
-        timing = {"sleep": waits.sleep, "clock": waits.clock}
+        options |= {"sleep": waits.sleep, "clock": waits.clock}
+    options |= _named(
+        page_size_max=page_size_max,
+        clock=clock,
+        id_page_size=id_page_size,
+        id_page_size_max=id_page_size_max,
+    )
     adapter = EmbyAdapter(
         SOURCE,
         CREDENTIALS,
         client=client,
         page_size=page_size,
         unit_max_items=unit_max_items,
-        **timing,
-        **_named(
-            page_size_max=page_size_max,
-            clock=clock,
-            id_page_size=id_page_size,
-            id_page_size_max=id_page_size_max,
-        ),
+        **options,
     )
     return adapter, seen
 
@@ -2570,6 +2570,7 @@ async def test_closing_an_id_listing_in_its_rest_sends_no_further_request() -> N
         await asyncio.wait_for(resting.wait(), timeout=BOUND)
         await asyncio.wait_for(listing.aclose(), timeout=BOUND)
     finally:
+        await listing.aclose()
         await adapter.aclose()
     assert first, "the premise: the first page named ids"
     assert sequence == ["request", 6.0]

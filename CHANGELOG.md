@@ -106,8 +106,8 @@ Versioning is `0.x` while the wire contract may still move —
 
 - **A presence pass's id listing rests after each page** for twice as long as
   the page took, and never more than a minute, so that pressing play is not
-  slowed while a pass lists. A pass over a large library takes about twice as
-  long for it.
+  slowed while a pass lists. The id listing takes about three times as long,
+  which makes a pass over a large library about twice as long.
 
 - **The scheduler's metric attribute `job` is now `scheduled_job`**, on
   `usher.scheduler.job.duration`, `.failures` and `.due`. Prometheus overwrote
