@@ -425,7 +425,7 @@ def _throwaway_postgres() -> tuple[str, Callable[[], None]]:
     from tests.integration.conftest import _upgrade_head
 
     container = PostgresContainer(
-        "pgvector/pgvector:pg17",
+        "pgvector/pgvector:0.8.6-pg17",
         username="usher",
         password="usher",  # noqa: S106 -- a throwaway container, torn down below
         dbname="usher",
