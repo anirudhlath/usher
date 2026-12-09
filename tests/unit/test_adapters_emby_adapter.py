@@ -8,7 +8,7 @@ import itertools
 import json
 import time
 import weakref
-from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -32,6 +32,8 @@ from tests.fakes.emby_server import SERVER_VERSION, USER_ID, FakeEmbyServer
 from tests.fakes.push_connection import FakePushConnection, FakePushConnector
 from tests.fakes.slow_transport import SlowTransport
 from usher.adapters.emby.adapter import (
+    ID_PAGE_REST,
+    ID_PAGE_REST_MAX,
     ID_PAGE_SIZE,
     ID_PAGE_SIZE_MAX,
     IDS_PER_REQUEST,
@@ -192,11 +194,13 @@ def _recorded(
     clock: Callable[[], float] | None = None,
     id_page_size: int | None = None,
     id_page_size_max: int | None = None,
+    waits: "_Waits | None" = None,
 ) -> tuple[EmbyAdapter, list[httpx.Request]]:
     """An adapter over `server`, and every request it sends, query included.
 
     `page_size_max`, `clock` and the id listing's sizes reach the constructor only when a
-    case names them.
+    case names them. `waits` gives it a sleep and a clock, and a named `clock` overrides
+    `waits`' clock.
     """
     seen: list[httpx.Request] = []
 
@@ -205,12 +209,16 @@ def _recorded(
         return server.handle(request)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url=SOURCE.base_url)
+    timing: dict[str, Any] = {}
+    if waits is not None:
+        timing = {"sleep": waits.sleep, "clock": waits.clock}
     adapter = EmbyAdapter(
         SOURCE,
         CREDENTIALS,
         client=client,
         page_size=page_size,
         unit_max_items=unit_max_items,
+        **timing,
         **_named(
             page_size_max=page_size_max,
             clock=clock,
@@ -288,18 +296,25 @@ def _adapter(
 
 
 class _Waits:
-    """A `sleep` that returns at once and the clock it moves, so a retry costs no wall time."""
+    """A `sleep` that returns at once and the clock it moves, so a retry costs no wall time.
 
-    def __init__(self) -> None:
+    Given a `tick`, the clock also reads that much later each time it is read, as
+    `ticking` does.
+    """
+
+    def __init__(self, tick: float = 0.0) -> None:
         self.waits: list[float] = []
         self.now = 1_000.0
+        self._tick = tick
 
     async def sleep(self, seconds: float) -> None:
         self.waits.append(seconds)
         self.now += seconds
 
     def clock(self) -> float:
-        return self.now
+        now = self.now
+        self.now += self._tick
+        return now
 
 
 _Handler = (
@@ -2353,7 +2368,7 @@ async def test_list_ids_asks_for_no_description() -> None:
     server = FakeEmbyServer()
     for item in _dated(7):
         server.add_item(item, T0)
-    adapter, seen = _recorded(server, id_page_size=2, id_page_size_max=2)
+    adapter, seen = _recorded(server, id_page_size=2, id_page_size_max=2, waits=_Waits(tick=1.0))
     await _listed_ids(adapter)
     walker, walked = _recorded(server)
     try:
@@ -2380,9 +2395,13 @@ async def test_list_ids_climbs_its_own_page_size_and_stops_at_its_ceiling() -> N
     server = FakeEmbyServer()
     for item in _dated(60):
         server.add_item(item, T0)
-    adapter, seen = _recorded(server, id_page_size=2, id_page_size_max=8, clock=ticking())
+    waits = _Waits(tick=1.0)
+    adapter, seen = _recorded(server, id_page_size=2, id_page_size_max=8, waits=waits)
     _, readings = await _listed_ids(adapter, reader)
     limits = [int(request.url.params["Limit"]) for request in _listings(seen)]
+    assert len(waits.waits) == len(limits) - 1, (
+        "the premise: a rest followed every page but the last"
+    )
     assert limits[0] == 2
     assert 8 in limits
     assert max(limits) == 8
@@ -2403,7 +2422,7 @@ async def test_list_ids_leaves_the_walks_page_size_alone() -> None:
         page_size_max=8,
         id_page_size=2,
         id_page_size_max=8,
-        clock=ticking(),
+        waits=_Waits(tick=1.0),
     )
     try:
         async with aclosing(adapter.list_ids()) as listing:
@@ -2450,6 +2469,116 @@ async def test_an_id_listing_entry_with_no_id_is_malformed(rendered: dict[str, A
 
     with pytest.raises(PortDataMalformed, match="no Id"):
         await _listed_ids(_on(handler))
+
+
+# --- an id listing's rest ----------------------------------------------------
+
+
+def _paced(
+    server: FakeEmbyServer,
+    took: Sequence[float],
+    *,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
+    **options: Any,
+) -> tuple[EmbyAdapter, list[str | float]]:
+    """An adapter over `server` on `_Waits`' clock, its listing requests taking `took` in turn.
+
+    One list records each listing request as `"request"` and each rest as its seconds,
+    in order. `sleep`, when named, takes each rest in place of the waits' own, which
+    moves the clock. `options` reach the constructor, and the pages are of four.
+    """
+    waits = _Waits()
+    sequence: list[str | float] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/Items"):
+            listed = sequence.count("request")
+            assert listed < len(took), f"listing request {listed + 1} has no time in {took}"
+            sequence.append("request")
+            waits.now += took[listed]
+        return server.handle(request)
+
+    async def rest(seconds: float) -> None:
+        sequence.append(seconds)
+        await (sleep or waits.sleep)(seconds)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url=SOURCE.base_url)
+    adapter = EmbyAdapter(
+        SOURCE,
+        CREDENTIALS,
+        client=client,
+        clock=waits.clock,
+        sleep=rest,
+        **({"page_size": 4, "id_page_size": 4, "id_page_size_max": 4} | options),
+    )
+    return adapter, sequence
+
+
+def _served(count: int) -> FakeEmbyServer:
+    server = FakeEmbyServer()
+    for item in _dated(count):
+        server.add_item(item, T0)
+    return server
+
+
+async def test_an_id_listing_rests_after_each_page_for_twice_as_long_as_it_took() -> None:
+    adapter, sequence = _paced(_served(7), (3.0, 5.0, 4.0))
+    await _listed_ids(adapter)
+    assert sequence.count("request") == 3, f"the premise: three listing requests, {sequence}"
+    assert sequence == ["request", 6.0, "request", 10.0, "request"]
+
+
+async def test_an_id_listings_rest_is_never_over_a_minute() -> None:
+    adapter, sequence = _paced(_served(5), (45.0, 1.0))
+    await _listed_ids(adapter)
+    assert sequence.count("request") == 2, f"the premise: two listing requests, {sequence}"
+    assert sequence == ["request", 60.0, "request"]
+
+
+async def test_a_walk_rests_after_no_page() -> None:
+    adapter, sequence = _paced(_served(7), (3.0, 5.0, 4.0))
+    try:
+        _ = [item async for item in adapter.list_items()]
+    finally:
+        await adapter.aclose()
+    assert sequence.count("request") > 1, f"the premise: more than one listing request, {sequence}"
+    assert sequence == ["request"] * sequence.count("request")
+
+
+async def test_a_rest_of_zero_asks_for_the_next_page_at_once() -> None:
+    adapter, sequence = _paced(_served(7), (3.0, 5.0, 4.0), id_page_rest=0)
+    await _listed_ids(adapter)
+    assert sequence.count("request") > 1, f"the premise: more than one listing request, {sequence}"
+    assert sequence == ["request"] * sequence.count("request")
+
+
+async def test_closing_an_id_listing_in_its_rest_sends_no_further_request() -> None:
+    resting, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def held(_seconds: float) -> None:
+        resting.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    adapter, sequence = _paced(_served(7), (3.0, 5.0, 4.0), sleep=held)
+    listing = adapter.list_ids()
+    try:
+        first = await asyncio.wait_for(anext(listing), timeout=BOUND)
+        await asyncio.wait_for(resting.wait(), timeout=BOUND)
+        await asyncio.wait_for(listing.aclose(), timeout=BOUND)
+    finally:
+        await adapter.aclose()
+    assert first, "the premise: the first page named ids"
+    assert sequence == ["request", 6.0]
+    assert cancelled.is_set(), "the rest outlived the listing that took it"
+
+
+async def test_the_id_listings_rest_defaults_to_twice_the_page_up_to_a_minute() -> None:
+    assert ID_PAGE_REST == 2.0
+    assert ID_PAGE_REST_MAX == 60.0
 
 
 # --- get_item --------------------------------------------------------

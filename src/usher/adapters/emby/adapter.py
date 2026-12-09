@@ -112,6 +112,12 @@ ID_FIELDS: Final = "DateCreated"
 ID_PAGE_SIZE: Final = 10_000
 ID_PAGE_SIZE_MAX: Final = 50_000
 
+# A by-id read is held up only while a listing request is in flight, and a listing
+# request costs the source about the same whatever its size, so an id listing rests
+# after each page rather than asking for smaller ones.
+ID_PAGE_REST: Final = 2.0
+ID_PAGE_REST_MAX: Final = 60.0
+
 # Two different delta filters, because a library edit and a watch-state change do not
 # touch the same timestamp.
 LIBRARY_SINCE_PARAM = "MinDateLastSaved"
@@ -262,6 +268,7 @@ class EmbyAdapter(SourceAdapter):
         page_size_max: int | None = None,
         id_page_size: int = ID_PAGE_SIZE,
         id_page_size_max: int = ID_PAGE_SIZE_MAX,
+        id_page_rest: float = ID_PAGE_REST,
         max_pages: int = MAX_PAGES,
         unit_max_items: int = 100_000,
         listing_concurrency: int = 4,
@@ -282,6 +289,7 @@ class EmbyAdapter(SourceAdapter):
         self._id_sizer = PageSizer(
             id_page_size, id_page_size_max, source=source.name, listing="ids"
         )
+        self._id_page_rest = id_page_rest
         self._max_pages = max_pages
         self._unit_max_items = unit_max_items
         # The library ids, read by the plan or by the first unit a resumed walk asks for.
@@ -437,13 +445,16 @@ class EmbyAdapter(SourceAdapter):
         path: str | None = None,
         after: int | None = None,
         until: int | None = None,
+        rest: float = 0.0,
     ) -> AsyncGenerator[tuple[list[dict[str, Any]], int, int | None]]:
         """Page one listing to its end, one request ahead of the consumer.
 
         Yields each page's new entries, the `StartIndex` that resumes after it (the next
         request's start, reach-back included, whether or not one is sent) and the window's
-        anchor. The next page is asked for as soon as a page arrives and before it is
-        yielded; the request outstanding when the consumer stops is cancelled. A listing
+        anchor. The next page is asked for when a page arrives and before it is yielded: at
+        once with no `rest`, and with one, once `rest` times as long as the arrived page's
+        request took has passed, up to `ID_PAGE_REST_MAX` seconds. The request outstanding
+        when the consumer stops is cancelled, in its rest or in flight. A listing
         sorted by `SORT_BY` is keyed: `after` is the anchor a resumed walk judges its first
         page by, and `until` ends the walk on the page whose last key passes it. A page that
         moved is logged and not yielded. `start_index` is the resume point, never defaulted.
@@ -462,10 +473,22 @@ class EmbyAdapter(SourceAdapter):
             until=until,
         )
 
-        def ask(start: int, *, count: bool) -> tuple[asyncio.Task[dict[str, Any]], int, int]:
-            """The request for the page at `start`, with the size and trial it went out at."""
+        def ask(
+            start: int, *, count: bool, wait: float = 0.0
+        ) -> tuple[asyncio.Task[tuple[dict[str, Any], float]], int, int]:
+            """The request for the page at `start`, after `wait`, with its size and trial."""
             size, trial = sizer.size, sizer.trial
-            task = self._read(path, query, start, size, count=count, trial=trial, sizer=sizer)
+            task = self._read(
+                path,
+                query,
+                start,
+                size,
+                count=count,
+                trial=trial,
+                sizer=sizer,
+                wait=wait,
+                timed=rest > 0,
+            )
             return task, size, trial
 
         pending = ask(window.start, count=True)
@@ -477,7 +500,7 @@ class EmbyAdapter(SourceAdapter):
             # below is reachable only by a walk that never ended.
             for number in range(1, self._max_pages + 1):
                 task, asked, trial = pending
-                body = await task
+                body, took = await task
                 sizer.report()
                 entries = body.get("Items")
                 if not isinstance(entries, list):
@@ -500,7 +523,7 @@ class EmbyAdapter(SourceAdapter):
                 more = not page.ended and number < self._max_pages
                 if more:
                     resume_at = window.advance()
-                    pending = ask(resume_at, count=False)
+                    pending = ask(resume_at, count=False, wait=min(rest * took, ID_PAGE_REST_MAX))
                 if page.shifted:
                     last = None
                     # The last request allowed asks for nothing again; the raise below says so.
@@ -547,15 +570,29 @@ class EmbyAdapter(SourceAdapter):
         count: bool,
         trial: int,
         sizer: PageSizer,
-    ) -> asyncio.Task[dict[str, Any]]:
-        """One page's request, started now and awaited when the walk reaches it."""
+        wait: float,
+        timed: bool,
+    ) -> asyncio.Task[tuple[dict[str, Any], float]]:
+        """One page's request, sent once `wait` has passed and awaited when the walk reaches it.
+
+        The task's result is the page and, when `timed`, how long its request took on the
+        adapter's clock, its wait excluded; otherwise 0.
+        """
         params = {
             **query,
             "StartIndex": str(start),
             "Limit": str(limit),
             "EnableTotalRecordCount": "true" if count else "false",
         }
-        return asyncio.create_task(self._page(path, params, start, trial=trial, sizer=sizer))
+
+        async def request() -> tuple[dict[str, Any], float]:
+            if wait > 0:
+                await self._sleep(wait)
+            sent = self._clock() if timed else 0.0
+            body = await self._page(path, params, start, trial=trial, sizer=sizer)
+            return body, (self._clock() - sent) if timed else 0.0
+
+        return asyncio.create_task(request())
 
     async def _items_path(self) -> str:
         return f"/Users/{_segment(await self._session.user_id())}/Items"
@@ -677,7 +714,7 @@ class EmbyAdapter(SourceAdapter):
             "EnableUserData": "false",
             "EnableImages": "false",
         }
-        listing = self._pages(query, start_index=0, sizer=self._id_sizer)
+        listing = self._pages(query, start_index=0, sizer=self._id_sizer, rest=self._id_page_rest)
         async with aclosing(listing) as pages:
             async for entries, _, _ in pages:
                 yield [_listed_id(entry) for entry in entries]
