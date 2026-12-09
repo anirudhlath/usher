@@ -359,8 +359,8 @@ def test_every_alert_prd_10_names_exists_and_every_rule_names_a_series_the_catal
     """The bidirectional name check, and the catalogue check over every rule."""
     named = prd_alerts()
     assert named, "no alert rows parsed out of PRD 10"
-    assert len(named) == 7, (
-        f"PRD 10's `## Alerts` table is seven rows; this parse found {len(named)}: {sorted(named)}"
+    assert len(named) == 8, (
+        f"PRD 10's `## Alerts` table is eight rows; this parse found {len(named)}: {sorted(named)}"
     )
 
     rules = committed_rules()
@@ -395,9 +395,10 @@ def test_every_committed_rule_names_a_series_the_catalogue_holds() -> None:
     than whenever the other half stops being expected to fail.
     """
     rules = committed_rules()
-    assert len(rules) == 7, (
-        "D11 shipped three rules, D12 added two, and D13 adds two more -- both named "
-        f"*Disk projection*. Found {len(rules)}: {_committed_names()}"
+    assert len(rules) == 8, (
+        "D11 shipped three rules, D12 added two, D13 two more -- both named "
+        f"*Disk projection* -- and the presence pass one. Found {len(rules)}: "
+        f"{_committed_names()}"
     )
     catalogue = metric_catalogue()
     assert catalogue, "PRD 10's metric table parsed to nothing"
@@ -668,8 +669,8 @@ def test_the_disk_rule_is_grounded_in_a_measured_series_and_not_in_the_resource_
         f"{_byte_thresholds(planted_threshold, figures)}"
     )
     expressions = _every_expression()
-    assert len(expressions) >= 9, (
-        "the expression scan found fewer than the seven Prometheus rules and the two "
+    assert len(expressions) >= 10, (
+        "the expression scan found fewer than the eight Prometheus rules and the two "
         f"Grafana statements, so it has stopped reading one of the files: {len(expressions)}"
     )
     assert _byte_thresholds(expressions, figures) == [], (
@@ -1174,12 +1175,24 @@ def test_no_rule_takes_a_quantile_over_a_histogram_still_on_the_sdk_defaults() -
     )
 
 
+def test_the_sync_stale_rule_fires_above_eighteen_hours_for_fifteen_minutes() -> None:
+    """PRD 10's `sync.age` above 18 h for 15 min, on the stored spelling, as a page."""
+    rule = _rule("Sync stale")
+
+    assert rule["expr"] == "usher_sync_age_seconds > 64800", rule["expr"]
+    assert rule["for"] == "15m", f"PRD 10's window is 15 min; this rule waits {rule['for']!r}"
+    assert rule["labels"]["severity"] == "page", rule["labels"]
+    assert rule["annotations"]["summary"] == (
+        "{{ $labels.source }} has gone 18 hours without a completed {{ $labels.kind }} pass"
+    ), rule["annotations"]["summary"]
+
+
 def test_every_rule_carries_a_window_a_severity_and_a_description_naming_its_series_and_panel() -> (
     None
 ):
     """PRD 10's alerts are pages, and a page has to land somewhere."""
-    assert len(_dashboard_three_panel_titles()) == 14, (
-        "Dashboard 3 has fourteen panels; this scan found "
+    assert len(_dashboard_three_panel_titles()) == 16, (
+        "Dashboard 3 has sixteen panels; this scan found "
         f"{len(_dashboard_three_panel_titles())}: {sorted(_dashboard_three_panel_titles())}"
     )
     assert len(panel_titles(_DASHBOARD_FIVE)) == 8, (
@@ -1278,7 +1291,7 @@ def test_the_prd_alert_table_parse_is_falsifiable() -> None:
     The section scope and the row filter are separate failures. A section regex
     that cannot reach the end of the file hands back nothing -- and `## Alerts`
     is the last heading in PRD 10 today, so that is not hypothetical. A row
-    filter that keeps the header turns seven alerts into eight, one of them
+    filter that keeps the header turns eight alerts into nine, one of them
     called "Alert", and the equality check in the named case then fails for a
     reason nobody can read.
     """

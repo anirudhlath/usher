@@ -114,7 +114,8 @@ Register a source through the admin API (see the
 usher sync                              # every enabled source, full walk
 usher sync --source "Living Room"       # one source, by name
 usher sync --kind delta                 # only what changed since the last completed walk
-usher sync-status                       # recent walks and their plans, queue depth, parked jobs
+usher sync --kind presence              # repair what differs from the server's list of ids
+usher sync-status                       # recent runs, the newest of each kind, queue, parked jobs
 ```
 
 - **A new source needs one `usher sync`.** Once the server is running, it keeps
@@ -126,7 +127,12 @@ usher sync-status                       # recent walks and their plans, queue de
   to match an item first. When it can, a walk of a whole library stores what
   your account is watching first and runs the watch-state walk straight after,
   so your own shelves fill long before the rest of the library has been read.
-- **`usher sync` exits non-zero if any walk failed or was refused**, after it
+- **`usher sync --kind presence` passes over each source** rather than walking
+  it: it lists every id the server serves, marks unavailable what the server
+  confirms gone, and reads what Usher does not hold. It needs a completed full
+  walk of the source first, and no watch-state walk follows it.
+- **`usher sync` exits non-zero if any walk or presence pass failed, a walk was
+  refused, or a pass was skipped for want of a completed full walk**, after it
   has tried every source, so cron can notice. Of a source's watch-state walks,
   only the one after the item walk counts, since it reads back over what an
   earlier one would have read. A walk of a whole library is refused while
@@ -142,17 +148,19 @@ usher sync-status                       # recent walks and their plans, queue de
 - **The retraction guard** refuses a walk that left more than
   `USHER_SYNC_MAX_RETRACT_FRACTION` (25%) of a source's items unlisted, and
   changes nothing. If you really did remove that much, run the walk with
-  `--allow-full-retraction`. A walk marks an item unavailable only once the
-  server confirms it is gone. An item the server still serves but did not
-  list, such as a film's second version, stays available.
+  `--allow-full-retraction`. A presence pass has the same guard and takes the
+  same flag: `usher sync --kind presence --allow-full-retraction`. A walk marks
+  an item unavailable only once the server confirms it is gone. An item the
+  server still serves but did not list, such as a film's second version, stays
+  available.
 - **Removed films, series and episodes reach Usher as they happen.** When the
   server reports items removed, Usher asks it about each one it holds, and
   marks unavailable those it confirms gone, however many there are. A removed
   series matched to a title takes its episodes with it, once the server
-  confirms each gone; an unmatched one's episodes wait for the next full sync. A
-  library refresh also reports removals for files that are still there; those
-  are left alone. A removed season, folder or library is caught by the next
-  full sync instead.
+  confirms each gone; an unmatched one's episodes wait for the next presence
+  pass or full sync. A library refresh also reports removals for files that are
+  still there; those are left alone. A removed season, folder or library is
+  caught by the next presence pass or full sync instead.
 - **You don't have to own the server.** Pointing Usher at a server you don't
   administer is supported. Marking a title played writes to your account on
   that server.
@@ -185,8 +193,10 @@ splitting the lanes across containers.
   failing them.
 - **`usher work --once`** claims one batch and exits. It does not drain the
   queue.
-- **`usher schedule --once`** runs whatever scheduled jobs are due, for cron.
-  The alternative is `USHER_SCHEDULER_ENABLED` in exactly one process. See the
+- **`usher schedule --once`** runs whatever scheduled jobs are due on both
+  schedulers, for cron. It ticks each in turn, the sync one first and the
+  general one second. Bare `usher schedule` runs both loops. The alternative is
+  `USHER_SCHEDULER_ENABLED` in exactly one process. See the
   [configuration guide](configuration.md#the-scheduler).
 
 ## Search and similarity

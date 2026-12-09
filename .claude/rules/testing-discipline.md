@@ -18,7 +18,7 @@ teeth stay here**, but state a rule here if a plain `tests/unit/` session needs 
 uv sync --extra eval                 # or five test modules abort at *collection*
 uv run pytest                        # the whole suite; integration needs Docker
 uv run pytest tests/unit             # no Docker, no network
-uv run pytest tests/integration      # testcontainers, pgvector/pgvector:pg17
+uv run pytest tests/integration      # testcontainers, pgvector/pgvector:0.8.6-pg17
 uv run pytest tests/unit --collect-only 2>&1 | tail -1   # re-derive a size
 ```
 

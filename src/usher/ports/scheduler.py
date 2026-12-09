@@ -30,10 +30,11 @@ class ScheduledJob(ABC):
         """Stable, and used as a metric label and a span name.
 
         `usher.scheduler.job.duration`, `.failures` and `.due` are labelled
-        `job` with this string and the run's span is `scheduler.<name>`, so
-        renaming one empties a panel and splits a histogram in two. Jobs may
-        not share it; `Scheduler.register` refuses rather than letting one
-        label cover two populations.
+        `scheduled_job` with this string, never `job`, which Prometheus
+        overwrites with the scrape target's own; the run's span is
+        `scheduler.<name>`, so renaming one empties a panel and splits a
+        histogram in two. Jobs may not share it; `Scheduler.register` refuses
+        rather than letting one label cover two populations.
         """
 
     @property

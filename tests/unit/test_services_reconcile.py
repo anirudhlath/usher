@@ -990,6 +990,28 @@ async def test_a_full_walk_ignores_every_cursor(fixture: _Fixture) -> None:
     assert run.items_seen == 2
 
 
+async def test_a_presence_run_is_never_a_delta_cursor(fixture: _Fixture) -> None:
+    """A presence run reads no item's changes, so a delta from its start would skip them."""
+    full = SyncRun(
+        source_id=fixture.source.id,
+        kind=SyncRunKind.FULL,
+        status=SyncRunStatus.COMPLETED,
+        started_at=T0,
+        finished_at=T0 + timedelta(hours=1),
+    )
+    presence = SyncRun(
+        source_id=fixture.source.id,
+        kind=SyncRunKind.PRESENCE,
+        status=SyncRunStatus.COMPLETED,
+        started_at=T0 + timedelta(hours=2),
+        finished_at=T0 + timedelta(hours=3),
+    )
+    for one in (full, presence):
+        await fixture.runs.add(one)
+    assert presence.started_at > full.started_at, "the premise: the presence run is newer"
+    assert await fixture.service.cursor_for(fixture.source, SyncRunKind.DELTA) == full.started_at
+
+
 async def test_a_delta_walk_never_sweeps(fixture: _Fixture) -> None:
     """A delta walk returns only what changed, so by construction almost everything is "unseen".
 

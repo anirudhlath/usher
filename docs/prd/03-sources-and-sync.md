@@ -91,11 +91,16 @@ recovers them.
 
 ### Walking the library
 
+Beside `list_items`, `list_ids` lists the ids alone, over what a whole walk
+lists and on the walk's sort. Its pages have a size of their own, which starts
+at 10,000 and adapts up to 50,000 by the walk's rule below, never dropping below
+10,000; no setting changes either bound.
+
 `list_items` and `watch_state` page over the source's own listing, asking for
 the next page while the current one is written — one page read ahead, cancelled
 when the walk stops:
 
-- **Pages start at `USHER_SOURCE_PAGE_SIZE` items and adapt up to
+- **A walk's pages start at `USHER_SOURCE_PAGE_SIZE` items and adapt up to
   `USHER_SOURCE_PAGE_SIZE_MAX`** (defaults **1,000** and **10,000**, both at
   most 50,000). The size doubles while a doubling hands the writer at least 10%
   more items a second per walker, and settles a step back after the first
@@ -130,8 +135,8 @@ when the walk stops:
   whose last item was created after the next chunk's first item, which on such a
   listing can leave the rest of the chunk unread; at a page size of 1 no page
   holds two items, so the WARNING never comes. An item whose creation time moves
-  behind the walk is read by the next full walk. A resumed unit of a
-  whole-library walk judges its first page the same way, against the creation
+  behind the walk is read by the next presence pass or full walk. A resumed unit
+  of a whole-library walk judges its first page the same way, against the creation
   time of the last item it committed, so items that left its library between
   attempts are not skipped either. One that stopped after a page of fewer than
   four items reads again from 100 items earlier, or from its start, and logs
@@ -218,7 +223,8 @@ Push is the fast path, never the only path.
 |---|---|---|
 | **Push** | WebSocket event | Apply it inline when it is small; defer to a delta when it is large. A removal is always applied inline, asking the source a hundred items a request. A `WATCH_STATE_CHANGED` carrying its own payload merges with no request at all; one naming more than `push_max_items_per_event` items with no payload becomes a delta walk |
 | **Reconnect delta** | Socket re-established, or a push event deferred to a delta | Items changed since the last cursor. Bounded by `USHER_PUSH_GAP_MAX_ITEMS`, and **refused outright when there is no cursor** under `USHER_PUSH_GAP_CLOSE`'s `cursored` default |
-| **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; run it nightly from cron | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
+| **Full reconcile** | An operator's `POST /admin/sources/{id}/sync` or `usher sync`. Nothing in Usher schedules it; between walks, where the scheduler runs passes, the presence pass finds removals and new rows | Walk the source; upsert everything; ask the source about the rows the walk did not list, and mark those it confirms gone `available = false` |
+| **Presence pass** | `sync.presence` every `USHER_PRESENCE_PERIOD_HOURS` (6 h), wherever the scheduler runs: `USHER_SCHEDULER_ENABLED=true`, which is off by default, in the server or bare `usher push`, or `usher schedule`. In the server and bare `usher push`, a push connection also asks for a pass within an hour, except under `USHER_PUSH_GAP_CLOSE=never`, where a connection asks for nothing. `usher schedule` runs no push lanes, so there a pass runs by its period alone. Otherwise a pass runs only by hand, with `usher sync --kind presence` | Close the gap as a reconnect does; list every id the source serves; retract what it confirms gone; read what it lists that Usher does not hold available |
 
 **A triggered sync is a queued job, never a walk run inside the request.** The
 route enqueues `JobKind.SYNC` — the item lane then the watch lane — and its 202
@@ -253,8 +259,8 @@ whole-library walk of the same kind continues the same `sync_runs` row, with
 the same `started_at`: completed units are skipped, and every other unit
 continues from the position it committed. Completed units are not read again
 however long ago they ran, so an item removed from one of their libraries since
-then stays available until the next full walk, which starts afresh, unless a
-push removal confirms it gone first. A run still
+then stays available until the next presence pass or full walk retracts it,
+unless a push removal confirms it gone first. A run still
 `running` whose heartbeat is under 10 minutes old is a live walk, and a second
 is refused, saying as durations how long ago that heartbeat moved and how long
 until a walk whose process stopped can be resumed. `usher sync` exits non-zero,
@@ -305,15 +311,15 @@ still there. So the lane asks the source about each removed item it holds
 available, and retracts those the source no longer serves. When one of those
 is a series matched to a title, the lane also asks about the series' available
 episodes, and retracts in the same removal those the source no longer serves;
-an unmatched series' episodes wait for the next full walk. It then
-publishes one `title.updated` for each title or episode it retracted. A
+an unmatched series' episodes wait for the next presence pass or full walk.
+It then publishes one `title.updated` for each title or episode it retracted. A
 confirmed removal is applied at once, whatever its size: there is no
 retraction ceiling and no `push_max_items_per_event` deferral. Items Usher
 does not hold are not asked about, so a removed season, folder or library
-changes nothing here: the next full walk's sweep retracts what it held. If
+changes nothing here: the next presence pass retracts what it held. If
 the source cannot answer, the event fails like any failed read in the lane.
 The gap-closing delta after the reconnect does not retract the items; the
-next full walk's sweep does.
+next presence pass does.
 
 **Retraction is a separate step, and it can decline.** It runs only after a
 walk returns normally — after a whole-library walk, once every unit has
@@ -333,15 +339,17 @@ fails; the next full walk resumes it and only sweeps. For a sweep and a push
 removal alike, an Emby listing that names only items Usher did not ask about
 counts as no answer.
 
-An item that reappears in a walk is available again at that moment. An item
-keeps the latest instant it was seen at — a walk's start, or the moment a push
-event read it — so a walk that began earlier and reads it again never exposes
-it to a later full walk's sweep. The sweep only ever sets `false`, and a row a
-push retracted after the source answered stays retracted. The one gap is a
-walk's too: a retraction landing while those rows are being written is undone
-until the next full walk's sweep. The sweep asks only about available rows, so a
-row already retracted stays retracted until a walk lists it or a push event reads
-it, even while the source still serves it.
+An item that reappears in a walk is available again at that moment, and one a
+presence pass lists while Usher holds it unavailable is available again once the
+pass reads it. An item keeps the latest instant it was seen at — a walk's start,
+or the moment a push event read it — so a walk that began earlier and reads it
+again never exposes it to a later full walk's sweep. The sweep only ever sets
+`false`, and a row a push retracted after the source answered stays retracted.
+The one gap is a walk's too: a retraction landing while those rows are being
+written is undone until the next presence pass or full walk's sweep. The sweep
+asks only about available rows, so a row already retracted stays retracted until
+a walk or a presence pass lists it or a push event reads it, even while the
+source still serves it.
 
 **A source is either a library this deployment owns or a *view* of somebody
 else's, and Usher does not model the difference.** Pointing Usher at a server
@@ -350,11 +358,26 @@ treats a walk that left many of a source's rows unlisted as the operator's to
 authorise, and the watch write-back writes play state to an account on a server
 the operator does not administer.
 
-**Only a full walk sweeps.**
+**A full walk and the presence pass both retract; only a full walk re-describes.**
+
+**A presence pass compares the source's list of ids with the rows Usher holds.**
+A source with no completed full walk is skipped: the pass asks and writes
+nothing, and the scheduled job answers that it did no work when it passed over
+no other source either. An available row the listing does not name is a
+candidate; the pass asks the source about each one, retracts those it confirms
+gone, and writes nothing to a candidate the source still serves. A row Usher
+holds retracted that no listing names is never asked about. Each pass records a
+`presence` run, whose heartbeat moves when it starts, just before and just after
+its gap close, and at least once a minute while it lists, asks or reads, but not
+during the gap close: a gap close that outlasts 10 minutes leaves the run
+looking abandoned to a second pass started by hand in that window. A pass that
+breaks on an error that is neither the source's nor one of its own bounds closes
+its run `failed` with the error, as last committed.
 
 **A delta walk resumes from the newest completed run of *either* item lane**
 (full or delta). A full walk ignores every cursor. `watch_state` is a third lane
-with its own cursor.
+with its own cursor. A `presence` run is the fourth kind. It is never a delta's
+cursor and is never resumed.
 
 **A watch-lane run is never resumed.** Each run starts afresh from the oldest of
 the lane's cursor and the cursor of each `failed` watch run of the source —
@@ -369,7 +392,8 @@ lost items since would skip some. **Until a source has completed one
 `watch_state` run, its watch lane has no cursor**, and a run with no cursor asks
 the source only for what the account has played or holds a resume position in —
 two filtered listings, a few requests on most libraries — and merges nothing
-else. Nothing schedules it.
+else. Nothing schedules it except the gap close each presence pass begins with,
+which under `USHER_PUSH_GAP_CLOSE=never` runs no watch lane.
 A watch run moves its heartbeat when it starts, with every batch it commits,
 and at least once a minute between commits, also while it waits on a page.
 Before it starts, a run closes its source's watch runs still `running` whose

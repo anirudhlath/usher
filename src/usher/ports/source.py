@@ -394,6 +394,14 @@ class SourceAdapter(ABC):
         """Walk the library, or only items changed since a cursor."""
 
     @abstractmethod
+    def list_ids(self) -> AsyncGenerator[list[str]]:
+        """Every external id the source lists, a page at a time.
+
+        The same population `list_items(None)` walks, with nothing but the ids. A listing
+        that cannot finish raises a `UsherPortError` rather than end early.
+        """
+
+    @abstractmethod
     async def get_item(self, external_id: str) -> SourceItem | None:
         """Fetch one item.
 

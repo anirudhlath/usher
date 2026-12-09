@@ -715,6 +715,21 @@ def test_the_retention_window_and_the_chunk_cannot_be_switched_off(
     assert (accepted.search_query_retention_days, accepted.search_query_retention_batch) == (1, 1)
 
 
+def test_the_presence_period_defaults_to_six_hours_and_refuses_a_negative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Six hours by default, zero accepted as "no passes", and a negative refused."""
+    monkeypatch.setenv("USHER_DATABASE_URL", "postgresql+asyncpg://u:p@h/d")
+    monkeypatch.setenv("USHER_SECRET_KEY", "x" * 32)
+    assert Settings().presence_period_hours == 6.0
+
+    monkeypatch.setenv("USHER_PRESENCE_PERIOD_HOURS", "0")
+    assert Settings().presence_period_hours == 0.0
+    monkeypatch.setenv("USHER_PRESENCE_PERIOD_HOURS", "-0.5")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_every_setting_is_read_by_something(monkeypatch: pytest.MonkeyPatch) -> None:
     """A setting nothing reads is a knob an operator turns with no effect.
 

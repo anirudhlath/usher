@@ -189,7 +189,7 @@ Three separate CI jobs (`console`, `console-e2e`, `console-visual`), and
 
 ```bash
 uv run pytest tests/unit             # no Docker, no network
-uv run pytest tests/integration      # Docker: testcontainers, pgvector/pgvector:pg17
+uv run pytest tests/integration      # Docker: testcontainers, pgvector/pgvector:0.8.6-pg17
 uv run pytest -m "not integration"   # marker equivalent of tests/unit
 uv run pytest -m integration         # and of tests/integration; kept in sync deliberately
 
@@ -222,7 +222,7 @@ subcommands — `uv run usher --help` is authoritative.
 ```bash
 uv run usher serve                              # also the default with no subcommand
 uv run usher bootstrap --phase all|imdb|ratings # resumable; bootstrap-status reports
-uv run usher sync --source "Living Room Emby"   # sync-status, unmatched for the queue
+uv run usher sync --source "Living Room Emby"   # [--kind delta|presence]; sync-status, unmatched for the queue
 uv run usher work [--once]                      # drain the job queue
 uv run usher push --source "..." | --probe
 uv run usher index [--backfill]                 # search-index freshness

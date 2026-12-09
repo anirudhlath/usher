@@ -67,6 +67,7 @@ from usher.composition import (
     build_curation_service,
     build_enrich_service,
     build_pipeline,
+    build_presence_pass,
     build_search_service,
     build_worker,
     embedder,
@@ -226,6 +227,7 @@ def _pipeline_over_fakes(
         row_provider_settings=FakeRowProviderSettingsRepository(),
         events=NullEventPublisher() if events is None else events,
         commit=settled,
+        rollback=unused,
     )
 
 
@@ -1306,6 +1308,27 @@ async def test_the_pool_and_the_screen_read_one_taste_service() -> None:
         pipeline = build_pipeline(AsyncSession(engine), _settings())
 
         assert pipeline.pool.taste is pipeline.taste
+    finally:
+        await engine.dispose()
+
+
+async def test_a_presence_pass_reads_its_ceiling_and_its_read_bound_from_settings() -> None:
+    """`None` reads `sync_max_retract_fraction`, a value is kept, and the bound is the gap's."""
+    engine = create_async_engine("postgresql+asyncpg://usher:usher@127.0.0.1:1/usher")
+    try:
+        settings = _settings(sync_max_retract_fraction=0.1, push_gap_max_items=7)
+        pipeline = build_pipeline(AsyncSession(engine), settings)
+
+        async def close_gap(source: Source, adapter: SourceAdapter) -> None:
+            return None
+
+        guarded = build_presence_pass(pipeline, settings, pipeline.events, close_gap=close_gap)
+        opened = build_presence_pass(
+            pipeline, settings, pipeline.events, close_gap=close_gap, max_retract_fraction=1.0
+        )
+        assert guarded._max_retract_fraction == 0.1
+        assert opened._max_retract_fraction == 1.0
+        assert guarded._max_items == 7 and opened._max_items == 7
     finally:
         await engine.dispose()
 

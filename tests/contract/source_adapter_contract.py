@@ -10,7 +10,12 @@ import pytest
 from tests.contract.source_harness import SourceHarness
 from usher.domain.enums import HdrFormat
 from usher.domain.sync import WalkStage
-from usher.ports.errors import PortAuthFailed, PortDataMalformed, PortUnavailable
+from usher.ports.errors import (
+    PortAuthFailed,
+    PortDataMalformed,
+    PortUnavailable,
+    UsherPortError,
+)
 from usher.ports.source import (
     Confirmation,
     SourceEvent,
@@ -187,6 +192,53 @@ class SourceAdapterContract:
         await harness.given_item(MOVIE, changed_at=T1)
         seen = {item.external_id async for item in harness.adapter.list_items(since=T1)}
         assert "movie-1" in seen
+
+    # --- the id listing ------------------------------------------------
+
+    async def test_list_ids_names_every_listed_item_across_pages(
+        self, harness: SourceHarness
+    ) -> None:
+        """Seven items over pages of two or four: an id listing that stops after one misses some."""
+        await self._seed_library(harness)
+        async with aclosing(harness.adapter.list_ids()) as listing:
+            pages = [page async for page in listing]
+        assert len(pages) >= 2, "the premise: the listing takes more than one page"
+        for page in pages:
+            assert isinstance(page, list)
+            assert all(isinstance(external_id, str) for external_id in page)
+        assert set().union(*pages) == {f"filler-{index}" for index in range(7)}
+
+    async def test_list_ids_lists_what_list_items_lists(self, harness: SourceHarness) -> None:
+        """The same population as a whole walk, over a library holding all three kinds."""
+        await harness.given_item(MOVIE, changed_at=T0)
+        await harness.given_item(SERIES, changed_at=T0)
+        await harness.given_item(EPISODE, changed_at=T0)
+        await self._seed_library(harness)
+        walked = {item.external_id async for item in harness.adapter.list_items()}
+        async with aclosing(harness.adapter.list_ids()) as listing:
+            listed: set[str] = set().union(*[page async for page in listing])
+        assert listed == walked
+
+    async def test_list_ids_leaves_out_a_removed_item(self, harness: SourceHarness) -> None:
+        for index in range(3):
+            await harness.given_item(_filler(index), changed_at=T0)
+        await harness.remove_item("filler-1")
+        async with aclosing(harness.adapter.list_ids()) as listing:
+            listed: set[str] = set().union(*[page async for page in listing])
+        assert listed == {"filler-0", "filler-2"}
+
+    async def test_list_ids_raises_when_the_listing_fails_midway(
+        self, harness: SourceHarness
+    ) -> None:
+        """A listing that failed is never one that ended: a pass would read the rest as gone."""
+        await self._seed_library(harness)
+        await harness.fail_after_items(3)
+        pages: list[list[str]] = []
+        with pytest.raises(UsherPortError):
+            async with aclosing(harness.adapter.list_ids()) as listing:
+                async for page in listing:
+                    pages.append(page)
+        assert len(pages) >= 1, "the premise: a page arrived before the failure"
 
     # --- the walk plan -------------------------------------------------
 

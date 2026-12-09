@@ -25,7 +25,7 @@ from usher.ports.source import (
     SourceWatchState,
 )
 from usher.services.ingest import IngestService
-from usher.services.retraction import confirmed_gone
+from usher.services.retraction import confirmed_gone, retract_confirmed
 from usher.services.rows import WATCH_STATE_ROWS
 from usher.services.rows.cache import RowCache
 from usher.services.watch_sync import MergedState, WatchStateSyncService
@@ -246,7 +246,7 @@ class PushApplyService:
         brings its available episodes into the same removal, each asked about once. No
         ceiling and no `max_items_per_event` deferral: the source is asked a hundred ids
         a request. Ids Usher holds no row for -- seasons, folders, libraries -- change
-        nothing here; the next full walk's sweep retracts what they held.
+        nothing here; the next presence pass retracts what they held.
 
         The guard is `asked_at`, taken before anything is read, so a row a read has
         stamped since -- the item came back -- is spared. A failed confirmation raises,
@@ -259,7 +259,9 @@ class PushApplyService:
         episodes = await self._media_items.available_episodes_of(source.id, gone) - held
         gone |= await self._confirm(source, adapter, episodes)
         held |= episodes
-        retraction = await self._media_items.retract(source.id, gone, unseen_since=asked_at)
+        retracted = await retract_confirmed(
+            self._media_items, self._events, self._commit, source.id, gone, unseen_since=asked_at
+        )
         logger.info(
             "{source} reported {count} items removed: {held} held, {gone} gone, "
             "{retracted} retracted, {served} still served",
@@ -267,26 +269,10 @@ class PushApplyService:
             count=len(named),
             held=len(held),
             gone=len(gone),
-            retracted=retraction.retracted,
+            retracted=retracted,
             served=len(held) - len(gone),
         )
-        if not retraction.retracted:
-            return PushOutcome()
-        await self._commit()
-        # Sorted, so the order a client hears them in does not depend on set iteration.
-        for target in sorted(
-            retraction.targets, key=lambda one: (str(one.title_id), str(one.episode_id))
-        ):
-            if target.title_id is not None:
-                await self._events.publish(
-                    ClientEvent(
-                        kind=ClientEventKind.TITLE_UPDATED,
-                        title_id=target.title_id,
-                        episode_id=target.episode_id,
-                        data={"fields": ["availability"]},
-                    )
-                )
-        return PushOutcome(items_retracted=retraction.retracted)
+        return PushOutcome(items_retracted=retracted)
 
     async def _confirm(
         self, source: Source, adapter: SourceAdapter, external_ids: frozenset[str]
@@ -352,6 +338,7 @@ class PushSupervisor:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[float, float], float] = random.uniform,
+        connected: Callable[[Source], None] | None = None,
     ) -> None:
         self._apply = apply
         self._close_gap = close_gap
@@ -363,6 +350,8 @@ class PushSupervisor:
         self._sleep = sleep
         self._clock = clock
         self._jitter = jitter
+        # Told once per opened connection, before its gap is closed, and never on a deferral.
+        self._connected = connected
 
     async def run(self, source: Source, adapter: SourceAdapter) -> None:
         """Hold this source's push channel for as long as it has one.
@@ -383,6 +372,8 @@ class PushSupervisor:
             received = adapter.push_messages_received
             try:
                 async with adapter.events() as events:
+                    if self._connected is not None:
+                        self._connected(source)
                     # After the connection, deliberately.
                     await self._gap(source, adapter, gate)
                     delivering = await self._note(source, adapter, delivering, outage)

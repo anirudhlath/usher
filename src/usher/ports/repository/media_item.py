@@ -83,6 +83,18 @@ class MediaItemRepository(ABC):
         """
 
     @abstractmethod
+    async def availability_page(
+        self, source_id: uuid.UUID, *, after: str | None, limit: int
+    ) -> list[tuple[str, bool]]:
+        """`(external_id, available)` for this source's rows, ordered by `external_id`.
+
+        At most `limit` of them, each with an `external_id` above `after`, or from the
+        first row when `after` is None. Reading page after page, each `after` the last
+        id of the page before, reads every row once; a page shorter than `limit` is the
+        last. The order is the database's own collation.
+        """
+
+    @abstractmethod
     async def available_episodes_of(
         self, source_id: uuid.UUID, external_ids: Collection[str]
     ) -> frozenset[str]:

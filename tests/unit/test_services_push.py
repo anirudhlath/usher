@@ -48,6 +48,7 @@ from usher.ports.source import (
 from usher.services.ingest import IngestService
 from usher.services.matching import MatchService
 from usher.services.push import PushApplyService, PushOutcome, PushSupervisor
+from usher.services.retraction import retract_confirmed
 from usher.services.rows.cache import RowCache
 from usher.services.watch_sync import WatchStateSyncService
 
@@ -527,6 +528,91 @@ async def test_a_removal_publishes_in_sorted_order_whatever_order_its_targets_it
         "the premise: the targets iterate out of sorted order"
     )
     assert [event.title_id for event in fixture.events.published] == [first, second, third]
+
+
+class _JournalingPublisher(FakeEventPublisher):
+    """Records each publish in a journal shared with the case's commit."""
+
+    def __init__(self, journal: list[str]) -> None:
+        super().__init__()
+        self._journal = journal
+
+    async def publish(self, event: ClientEvent) -> None:
+        self._journal.append("publish")
+        await super().publish(event)
+
+
+async def test_retract_confirmed_retracts_commits_once_and_publishes_each_target_in_order(
+    fixture: _Fixture,
+) -> None:
+    """The commit comes before any client hears; an unmatched row is counted, unnamed."""
+    t1, t2 = new_id(), new_id()
+    assert str(t1) < str(t2), "the premise: t1 sorts first"
+    # Stored and named with t2 first, so neither order can stand in for the sort.
+    await fixture.given_row("gone-2", title_id=t2)
+    await fixture.given_row("gone-1", title_id=t1)
+    await fixture.given_row("unmatched", title_id=None)
+    journal: list[str] = []
+
+    async def _commit() -> None:
+        journal.append("commit")
+
+    events = _JournalingPublisher(journal)
+    retracted = await retract_confirmed(
+        fixture.media_items,
+        events,
+        _commit,
+        fixture.source.id,
+        ["gone-2", "unmatched", "gone-1"],
+        unseen_since=T0 + timedelta(hours=1),
+    )
+    assert retracted == 3
+    assert journal == ["commit", "publish", "publish"]
+    assert [event.title_id for event in events.published] == [t1, t2]
+    assert [event.kind for event in events.published] == [ClientEventKind.TITLE_UPDATED] * 2
+    assert [event.data for event in events.published] == [{"fields": ["availability"]}] * 2
+
+
+async def test_retract_confirmed_writes_and_commits_nothing_when_the_guard_spares_every_row(
+    fixture: _Fixture,
+) -> None:
+    """One row stands on the guard's boundary and one is past it; neither is retracted."""
+    await fixture.given_matched("at-boundary")
+    boundary = await fixture.media_items.get_by_external_id(fixture.source.id, "at-boundary")
+    assert boundary is not None
+    unseen_since = boundary.last_seen_at
+    await fixture.given_matched("read-since")
+    await fixture.media_items.mark_seen(
+        fixture.source.id, ["read-since"], seen_at=unseen_since + timedelta(hours=1)
+    )
+    before = {
+        name: await fixture.media_items.get_by_external_id(fixture.source.id, name)
+        for name in ("at-boundary", "read-since")
+    }
+    at, since = before["at-boundary"], before["read-since"]
+    assert at is not None and at.available and at.last_seen_at == unseen_since, "the premise"
+    assert since is not None and since.available and since.last_seen_at > unseen_since, (
+        "the premise"
+    )
+    commits: list[None] = []
+
+    async def _commit() -> None:
+        commits.append(None)
+
+    retracted = await retract_confirmed(
+        fixture.media_items,
+        fixture.events,
+        _commit,
+        fixture.source.id,
+        ["at-boundary", "read-since"],
+        unseen_since=unseen_since,
+    )
+    assert retracted == 0
+    assert commits == []
+    assert fixture.events.published == []
+    for name in ("at-boundary", "read-since"):
+        stored = await fixture.media_items.get_by_external_id(fixture.source.id, name)
+        assert stored is not None and stored.available is True, name
 
 
 async def test_a_removal_the_source_still_serves_changes_nothing(fixture: _Fixture) -> None:
@@ -1291,6 +1377,44 @@ async def test_a_deferred_event_triggers_a_gap_close(lane: _Lane) -> None:
     supervisor = _supervisor(lane, clock=_ticks(step=1000.0), max_consecutive_failures=1)
     await _run_until_spent(supervisor, adapter)
     assert lane.gaps == 2
+
+
+async def test_each_connection_asks_for_a_pass_and_a_deferral_does_not(lane: _Lane) -> None:
+    """`connected` is called once per opened connection, and never on a deferral.
+
+    The interval is 0, so the deferral's gap close is not rate-limited away: `gaps == 3`
+    shows the deferral did close the gap again, and asked for nothing when it did.
+    """
+    lane.outcome = PushOutcome(deferred_to_delta=True)
+    asked: list[Source] = []
+    adapter = _ScriptedAdapter(SUPERVISED_SOURCE, [[_event("i1")], []])
+    supervisor = _supervisor(
+        lane, max_consecutive_failures=5, gap_min_interval_seconds=0.0, connected=asked.append
+    )
+    await _run_until_spent(supervisor, adapter)
+    assert adapter.push_connections == 2
+    assert lane.gaps == 3
+    assert asked == [SUPERVISED_SOURCE, SUPERVISED_SOURCE]
+
+
+async def test_a_connection_that_fails_to_open_asks_for_nothing(lane: _Lane) -> None:
+    """Only a connection that opened asks: an attempt whose `events()` raises asks nothing."""
+    asked: list[Source] = []
+    adapter = _ScriptedAdapter(SUPERVISED_SOURCE, [PortUnavailable("down"), [_event("i1")]])
+    supervisor = _supervisor(lane, max_consecutive_failures=5, connected=asked.append)
+    await _run_until_spent(supervisor, adapter)
+    assert adapter.attempts == 3 and adapter.push_connections == 1, (
+        "the premise: one attempt failed, one opened, and the third is the script's end"
+    )
+    assert asked == [SUPERVISED_SOURCE]
+
+
+async def test_a_connection_asks_before_its_gap_is_closed(lane: _Lane) -> None:
+    supervisor = _supervisor(
+        lane, max_consecutive_failures=5, connected=lambda source: lane.order.append("ask")
+    )
+    await _run_until_spent(supervisor, _ScriptedAdapter(SUPERVISED_SOURCE, [[]]))
+    assert lane.order == ["ask", "gap"]
 
 
 async def test_gap_closing_is_rate_limited(lane: _Lane) -> None:

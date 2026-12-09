@@ -107,8 +107,10 @@ def postgres_url() -> Iterator[str]:
     # this suite emits.
     from testcontainers.community.postgres import PostgresContainer
 
+    # A version, not the moving `pg17` tag: pgvector 1.0 turns `hnsw.iterative_scan`
+    # on by default, and the suite must run what the compose file's database runs.
     with PostgresContainer(
-        "pgvector/pgvector:pg17",
+        "pgvector/pgvector:0.8.6-pg17",
         username="usher",
         password="usher",
         dbname="usher",

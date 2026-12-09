@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Collection, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from urllib.parse import quote
 
 from pydantic import AwareDatetime
@@ -320,6 +320,16 @@ class FakeSourceAdapter(SourceAdapter):
 
     def list_items(self, since: AwareDatetime | None = None) -> AsyncGenerator[SourceItem]:
         return self._walk_items(since)
+
+    def list_ids(self) -> AsyncGenerator[list[str]]:
+        return self._list_ids()
+
+    async def _list_ids(self) -> AsyncGenerator[list[str]]:
+        """A whole walk's ids in pages of `page_size`, so `unlist` and failures reach it too."""
+        listing = pages_of(self._walk_items(None), size=self.page_size)
+        async with aclosing(listing) as pages:
+            async for page in pages:
+                yield [item.external_id for item in page.items]
 
     async def _walk_items(self, since: AwareDatetime | None) -> AsyncGenerator[SourceItem]:
         await self._ready()
