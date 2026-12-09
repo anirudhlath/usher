@@ -577,9 +577,9 @@ class EmbyAdapter(SourceAdapter):
         """One page's request, sent once `wait` has passed and awaited when the walk reaches it.
 
         The task's result is the page and, when `timed`, how long its request took on the
-        adapter's clock, otherwise 0: from the task starting its request, after its wait,
-        to its answer, so any wait for a listing slot and any retries inside the page
-        count too.
+        adapter's clock: from the task starting its request, after its wait, to its answer,
+        so any wait for a listing slot and any retries inside the page count too. When not
+        `timed`, the time is 0.
         """
         params = {
             **query,

@@ -2570,7 +2570,7 @@ async def test_closing_an_id_listing_in_its_rest_sends_no_further_request() -> N
         await asyncio.wait_for(resting.wait(), timeout=BOUND)
         await asyncio.wait_for(listing.aclose(), timeout=BOUND)
     finally:
-        await listing.aclose()
+        await asyncio.wait_for(listing.aclose(), timeout=BOUND)
         await adapter.aclose()
     assert first, "the premise: the first page named ids"
     assert sequence == ["request", 6.0]
