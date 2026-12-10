@@ -366,7 +366,9 @@ nothing, and the scheduled job answers that it did no work when it passed over
 no other source either. An available row the listing does not name is a
 candidate; the pass asks the source about each one, retracts those it confirms
 gone, and writes nothing to a candidate the source still serves. A row Usher
-holds retracted that no listing names is never asked about. Each pass records a
+holds retracted that no listing names is never asked about. After each page
+of its id listing the pass rests for twice as long as that page took, and never
+more than a minute, before asking for the next. Each pass records a
 `presence` run, whose heartbeat moves when it starts, just before and just after
 its gap close, and at least once a minute while it lists, asks or reads, but not
 during the gap close: a gap close that outlasts 10 minutes leaves the run
